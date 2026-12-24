@@ -27,14 +27,17 @@ jobs:
         run: swift test
 
       - name: Configure Developer ID signing & notarization (if secrets present)
-        if: ${{ secrets.DEVELOPER_ID_CERT_P12 != '' }}
         env:
           CERT_P12: ${{ secrets.DEVELOPER_ID_CERT_P12 }}
           CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
           NOTARY_KEY_P8: ${{ secrets.NOTARY_API_KEY_P8 }}
           NOTARY_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
-          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_API_KEY_ISSUER_ID }}
         run: |
+          if [[ -z "$CERT_P12" ]]; then
+            echo "No Developer ID secret configured; building ad-hoc signed DMG."
+            exit 0
+          fi
           KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
           KEYCHAIN_PW="$(openssl rand -hex 16)"
           security create-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN"
