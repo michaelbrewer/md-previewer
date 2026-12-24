@@ -75,6 +75,15 @@ public enum LocalImageLoader {
         return LocalImageAsset(url: candidate, mime: mime)
     }
 
+    /// Returns the real user home directory (`/Users/<name>`) even inside an App Sandbox,
+    /// where `FileManager.default.homeDirectoryForCurrentUser` points to the container `Data/` folder.
+    public static func realUserHomeDirectory() -> URL {
+        if let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir {
+            return URL(fileURLWithPath: String(cString: dir), isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+    }
+
     /// Validates that a relative Markdown link (e.g. `foo.md`, `./sub/doc.md`, `../other.md#sec`)
     /// resolves (after symlink resolution) to a readable Markdown file inside `allowedRoot`.
     /// Returns the resolved file URL and optional `#fragment`.
@@ -100,7 +109,7 @@ public enum LocalImageLoader {
         }
 
         let decoded = pathOnly.removingPercentEncoding ?? pathOnly
-        let root = (allowedRoot ?? FileManager.default.homeDirectoryForCurrentUser)
+        let root = (allowedRoot ?? realUserHomeDirectory())
             .resolvingSymlinksInPath()
             .standardizedFileURL
         let candidate = baseDirectory

@@ -482,4 +482,5 @@ import Testing
     let rootDoc = MarkdownRenderer.render("# Root", title: "root.md", baseDirectory: subDir, linkRoot: root)
     #expect(!rootDoc.hasNavBar)
     #expect(!rootDoc.html.contains("<header class=\"nav-bar\">"))
+    #expect(!LocalImageLoader.realUserHomeDirectory().path.contains("/Library/Containers/"))
 }
