@@ -53,7 +53,16 @@ swift test
 
 `build.sh` fetches pinned, SHA-256-verified copies of `mermaid.min.js` and `highlight.min.js`, signs the app and extension (using your local `Apple Development` or `Developer ID` cert, or ad-hoc `-`), installs `/Applications/MDPreviewer.app`, and enables the Quick Look extension.
 
-### Option 2 — GitHub Releases DMG
+### Option 2 — Homebrew Cask
+
+Once a GitHub Release is published, you can install directly via this repository's Homebrew Cask ([Casks/md-previewer.rb](Casks/md-previewer.rb)):
+
+```bash
+brew tap michaelbrewer/md-previewer https://github.com/michaelbrewer/md-previewer
+brew install --cask md-previewer
+```
+
+### Option 3 — GitHub Releases DMG
 
 Download `MDPreviewer-<version>.dmg` from [Releases](https://github.com/michaelbrewer/md-previewer/releases), drag **MDPreviewer.app** into `/Applications`, and launch it once to register the Quick Look extension.
 
