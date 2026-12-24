@@ -6,37 +6,21 @@ license: MIT
 
 # MD Previewer
 
-A fast, offline macOS Quick Look extension that formats Markdown files cleanly when you press <kbd>Space</kbd> in Finder.
+**Stop staring at raw `#`, `**`, and `|` pipes when you hit <kbd>Space</kbd> in Finder.**
 
-> [!TIP]
-> Press <kbd>Space</kbd> on this `README.md` in Finder to see formatted headings, a collapsible Table of Contents, read-only checklists, copyable syntax-highlighted code blocks, and Mermaid diagrams.
+By default, macOS Quick Look treats Markdown files as plain text. **MD Previewer** is a fast, free, offline Quick Look extension that turns Finder's Spacebar preview into a clean, readable GitHub-style document — complete with Mermaid diagrams, syntax-highlighted code, tables, checklists, and automatic Dark Mode.
 
-## Features
+![MD Previewer Dark Mode showing front matter, collapsible TOC, GitHub callout, and rendered Mermaid diagram](docs/screenshots/preview-dark.png)
 
-- [x] **GitHub Flavored Markdown** — tables with alignment, read-only checklists (including nested lists), strikethrough, autolinks, and GitHub callouts (`NOTE`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`)
-- [x] **Collapsible Table of Contents & Heading Anchors** — auto-generated `Contents` outline on documents with 3+ headings and working `#section` jump links
-- [x] **Hover Copy Button on Code Blocks** — one-click copy straight to the macOS clipboard
-- [x] **Offline Mermaid Diagrams** — flowcharts, sequence diagrams, ER diagrams, and subgraphs rendered locally with Mermaid 11
-- [x] **Offline Syntax Highlighting** — Highlight.js 11 (`bash`, `java`, `swift`, `typescript`/`tsx`, `python`, `sql`, `yaml`, `json`, `go`, `rust`, `c#`, etc.) plus custom `tf`/`hcl` (Terraform) and `dockerfile` grammars
-- [x] **Common GitHub README HTML** — strips `<!-- comments -->` and safely renders `<details>`, `<summary>`, `<kbd>`, `<br>`, `<sub>`, and `<sup>` while keeping all other raw HTML escaped
-- [x] **Automatic Light & Dark Mode** — follows macOS system appearance for typography, syntax colors, and Mermaid diagrams
-- [x] **YAML Front Matter** — rendered as a clean metadata header card
+![MD Previewer Light Mode showing read-only checklists, aligned tables, and Terraform and Bash syntax highlighting](docs/screenshots/preview-light.png)
 
-## Preview Example
+## Why MD Previewer?
 
-```tf
-resource "aws_s3_bucket" "docs" {
-  bucket        = "md-previewer-docs-${var.env}"
-  force_destroy = false
-}
-```
-
-```mermaid
-flowchart LR
-  MD[Markdown file] --> QL[MDQuickLook.appex]
-  QL --> HTML[swift-markdown + Highlight.js]
-  HTML --> SVG[Offline Mermaid SVG]
-```
+- **Read Markdown without opening an editor** — Select any `.md` file in Finder and tap <kbd>Space</kbd> to skim READMEs, specs, runbooks, and notes without launching VS Code, Obsidian, or a browser.
+- **Diagrams actually draw** — Embedded Mermaid flowcharts, sequence diagrams, and architecture maps render cleanly on the spot instead of dumping raw diagram syntax.
+- **Readable code, one-click copy** — Automatic syntax highlighting for 35+ languages (including `tf`/`hcl` Terraform, `bash`, `java`, `swift`, `typescript`, `python`, `sql`, `yaml`, `json`, `go`, `rust`, and `dockerfile`) with a hover **Copy** button on every code block.
+- **Built for real GitHub docs** — Long docs automatically get a collapsible **Contents** outline and working `#section` jump links, alongside GitHub callouts (`NOTE`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`), aligned tables, read-only checklists, YAML front matter cards, and common README HTML (`<details>`, `<summary>`, `<kbd>`, `<br>`, `<sub>`, `<sup>`).
+- **Native look, zero tracking** — Automatically follows macOS Light & Dark mode, runs inside Apple's App Sandbox, has zero telemetry, and renders completely offline.
 
 ## Install
 
@@ -55,7 +39,7 @@ swift test
 
 ### Option 2 — Homebrew Cask
 
-Once a GitHub Release is published, you can install directly via this repository's Homebrew Cask ([Casks/md-previewer.rb](Casks/md-previewer.rb)):
+Once a GitHub Release is published, install via this repository's Homebrew Cask ([Casks/md-previewer.rb](Casks/md-previewer.rb)):
 
 ```bash
 brew tap michaelbrewer/md-previewer https://github.com/michaelbrewer/md-previewer
@@ -99,7 +83,7 @@ NOTARY_PROFILE="your-notarytool-profile" \
 ./scripts/build.sh --universal --dmg
 ```
 
-A Homebrew Cask template is included at [Casks/md-previewer.rb](Casks/md-previewer.rb). Tagging `v<version>` matching `VERSION` triggers [.github/workflows/release.yml](.github/workflows/release.yml) to build a universal DMG and publish a GitHub Release.
+Tagging `v<version>` matching `VERSION` triggers [.github/workflows/release.yml](.github/workflows/release.yml) to build a universal DMG and publish a GitHub Release.
 
 ## Architecture
 
