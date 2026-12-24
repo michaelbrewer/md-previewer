@@ -1,0 +1,6 @@
+.build/
+.swiftpm/
+dist/
+.DS_Store
+Resources/mermaid.min.js
+Resources/highlight.min.js

@@ -1,0 +1,268 @@
+import Foundation
+import Testing
+@testable import MarkdownCore
+
+@Test func rendersGFMElementsFrontMatterAndReadOnlyChecklists() {
+    let md = """
+    ---
+    title: Spec
+    # comment line ignored
+    author: Alice
+    ---
+
+    # Hello
+
+    *Italic*, **bold**, ~~strike~~, and `inline`.
+
+    - [x] Done
+    - [ ] Todo
+      - [x] Nested done
+
+    3. Third item
+    4. Fourth item
+
+    | Left | Center | Right |
+    | :--- | :---: | ---: |
+    | A | B | 1 |
+
+    ```swift title="Example.swift"
+    let x = 1 < 2
+    ```
+    """
+
+    let result = MarkdownRenderer.render(md, title: "spec.md")
+    #expect(!result.hasMermaid)
+    #expect(result.hasCodeBlocks)
+    #expect(result.hasCopyableCodeBlocks)
+    #expect(result.html.contains("<section class=\"front-matter\">"))
+    #expect(result.html.contains("<th>title</th><td>Spec</td>"))
+    #expect(result.html.contains("<th>author</th><td>Alice</td>"))
+    #expect(!result.html.contains("comment line ignored"))
+    #expect(result.html.contains("<h1 id=\"hello\">Hello"))
+    #expect(result.html.contains("<em>Italic</em>"))
+    #expect(result.html.contains("<strong>bold</strong>"))
+    #expect(result.html.contains("<del>strike</del>"))
+    #expect(result.html.contains("<code>inline</code>"))
+    #expect(result.html.contains("<input type=\"checkbox\" disabled checked>"))
+    #expect(result.html.contains("<input type=\"checkbox\" disabled>"))
+    #expect(result.html.contains("class=\"task-list-item is-checked\""))
+    #expect(result.html.contains("<ol start=\"3\">"))
+    #expect(result.html.contains("style=\"text-align:left\""))
+    #expect(result.html.contains("style=\"text-align:center\""))
+    #expect(result.html.contains("style=\"text-align:right\""))
+    // Fence info metadata (`title="Example.swift"`) is stripped to the language token only.
+    #expect(result.html.contains("<span class=\"code-lang\">swift</span>"))
+    #expect(result.html.contains("class=\"language-swift\""))
+    #expect(result.html.contains("class=\"copy-btn\""))
+    #expect(result.html.contains("let x = 1 &lt; 2"))
+}
+
+@Test func rendersCollapsibleTOCAndDeduplicatedHeadingSlugs() {
+    let md = """
+    # Overview
+
+    ## Setup
+
+    ## Setup
+
+    ### Deep Dive
+    """
+
+    let result = MarkdownRenderer.render(md)
+    #expect(result.html.contains("<details class=\"toc\">"))
+    #expect(result.html.contains("<summary>Contents (4)</summary>"))
+    #expect(result.html.contains("id=\"overview\""))
+    #expect(result.html.contains("id=\"setup\""))
+    #expect(result.html.contains("id=\"setup-1\""))
+    #expect(result.html.contains("id=\"deep-dive\""))
+    #expect(result.html.contains("href=\"#setup-1\""))
+
+    // Fewer than 3 headings omits TOC.
+    let shortResult = MarkdownRenderer.render("# Only One\n\n## Two\n")
+    #expect(!shortResult.html.contains("<details class=\"toc\">"))
+}
+
+@Test func rendersSafeGitHubHTMLStripsCommentsAndEscapesUnsafeTags() {
+    let md = """
+    <!-- markdownlint-disable MD033 -->
+
+    Press <kbd>Space</kbd> for H<sub>2</sub>O<sup>2</sup><br/>next line.
+
+    <details>
+    <summary>Expand me</summary>
+
+    Inside details.
+
+    </details>
+
+    <details onclick="alert(1)"><summary>Bad attr</summary></details>
+    """
+
+    let result = MarkdownRenderer.render(md)
+    #expect(!result.html.contains("markdownlint-disable"))
+    #expect(result.html.contains("<kbd>Space</kbd>"))
+    #expect(result.html.contains("H<sub>2</sub>O<sup>2</sup><br>next line."))
+    #expect(result.html.contains("<details>\n<summary>Expand me</summary>"))
+    #expect(result.html.contains("</details>"))
+    // Tag with disallowed attribute is escaped rather than rendered raw.
+    #expect(result.html.contains("&lt;details onclick=&quot;alert(1)&quot;&gt;"))
+}
+
+@Test func autoClosesUnclosedDetailsTags() {
+    let md = """
+    <details>
+    <summary>Never closed</summary>
+
+    Still inside.
+    """
+    let result = MarkdownRenderer.render(md)
+    #expect(result.html.contains("<details>"))
+    #expect(result.html.contains("<p>Still inside.</p>\n</details>"))
+}
+
+@Test func frontMatterHandlesBOMCRLFAndIgnoresPlainHorizontalRule() {
+    let hrDoc = "---\n\nNot front matter.\n\n---\n"
+    let hrResult = MarkdownRenderer.render(hrDoc)
+    #expect(!hrResult.html.contains("<section class=\"front-matter\">"))
+    #expect(hrResult.html.contains("<hr>"))
+
+    let bomCrlf = "\u{FEFF}---\r\ntitle: BOM\r\n---   \r\n\r\n# Body\r\n"
+    let bomResult = MarkdownRenderer.render(bomCrlf)
+    #expect(bomResult.html.contains("<th>title</th><td>BOM</td>"))
+    #expect(bomResult.html.contains("<h1 id=\"body\">Body"))
+}
+
+@Test func rendersAllGitHubCalloutsIncludingHardLineBreakAfterTag() {
+    let md = """
+    > [!NOTE]  
+    > A note after hard break.
+
+    > [!TIP]
+    > A tip.
+
+    > [!IMPORTANT]
+    > Important info.
+
+    > [!WARNING]
+    > Watch out.
+
+    > [!CAUTION]
+    > Danger zone.
+
+    > Ordinary quote.
+    """
+
+    let result = MarkdownRenderer.render(md)
+    #expect(result.html.contains("<div class=\"callout-title\">Note</div>\n<p>A note after hard break.</p>"))
+    #expect(result.html.contains("class=\"callout callout-tip\""))
+    #expect(result.html.contains("class=\"callout callout-important\""))
+    #expect(result.html.contains("class=\"callout callout-warning\""))
+    #expect(result.html.contains("class=\"callout callout-caution\""))
+    #expect(result.html.contains("<blockquote>\n<p>Ordinary quote.</p>\n</blockquote>"))
+}
+
+@Test func flagsMermaidCopyableAndHighlightableCodeBlocksIndependently() {
+    let mermaidOnly = """
+    ```MERMAID
+    flowchart LR
+      A[Line 1<br/>Line 2] --> B[(DB)]
+    ```
+    """
+    let mermaidResult = MarkdownRenderer.render(mermaidOnly)
+    #expect(mermaidResult.hasMermaid)
+    #expect(!mermaidResult.hasCodeBlocks)
+    #expect(!mermaidResult.hasCopyableCodeBlocks)
+    #expect(mermaidResult.html.contains("<div class=\"mermaid-wrap\">"))
+    #expect(mermaidResult.html.contains("A[Line 1&lt;br/&gt;Line 2] --&gt; B[(DB)]"))
+
+    let unlabeledCode = """
+    ```
+    plain log line
+    ```
+    """
+    let unlabeledResult = MarkdownRenderer.render(unlabeledCode)
+    #expect(!unlabeledResult.hasCodeBlocks)
+    #expect(unlabeledResult.hasCopyableCodeBlocks)
+    #expect(!unlabeledResult.hasMermaid)
+    #expect(unlabeledResult.html.contains("class=\"copy-btn\""))
+}
+
+@Test func blocksEntityEncodedAndArbitraryUnsafeURLs() {
+    let md = """
+    <script>alert(1)</script>
+
+    Inline <b>tag</b> here.
+
+    [js](javascript:alert(1))
+    [ent](java&#x09;script:alert(1))
+    [vb](vbscript:msgbox(1))
+    [file](file:///etc/passwd)
+    [data](data:text/html,<script>x</script>)
+    [mail](mailto:hi@example.com)
+    [anchor](#section-1)
+    [safe](https://example.com "Example")
+    """
+
+    let result = MarkdownRenderer.render(md)
+    #expect(result.html.contains("Content-Security-Policy"))
+    #expect(!result.html.contains("<script>"))
+    #expect(result.html.contains("&lt;script&gt;"))
+    #expect(result.html.contains("&lt;b&gt;tag&lt;/b&gt;"))
+    #expect(!result.html.contains("javascript:"))
+    #expect(!result.html.contains("java\tscript:"))
+    #expect(!result.html.contains("vbscript:"))
+    #expect(!result.html.contains("file:///etc/passwd"))
+    #expect(!result.html.contains("data:text/html"))
+    #expect(result.html.contains("href=\"mailto:hi@example.com\""))
+    #expect(result.html.contains("href=\"#section-1\""))
+    #expect(result.html.contains("href=\"https://example.com\" title=\"Example\""))
+}
+
+@Test func inlinesSafeLocalImagesStripsFragmentsAndBlocksTraversalOrSymlinks() throws {
+    let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let outsideDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+    defer {
+        try? FileManager.default.removeItem(at: tempDir)
+        try? FileManager.default.removeItem(at: outsideDir)
+    }
+
+    let imgURL = tempDir.appendingPathComponent("my pixel.png")
+    try Data([0x89, 0x50, 0x4E, 0x47]).write(to: imgURL)
+
+    let secretURL = outsideDir.appendingPathComponent("secret.png")
+    try Data([0x89, 0x50, 0x4E, 0x47]).write(to: secretURL)
+    let symlinkURL = tempDir.appendingPathComponent("escape.png")
+    try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: secretURL)
+
+    let md = """
+    ![ok](my%20pixel.png#gh-dark-mode-only)
+    ![sym](escape.png)
+    ![nope](../etc/passwd)
+    ![svg](data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=)
+    ![js](javascript:alert(1))
+    """
+    let result = MarkdownRenderer.render(md, baseDirectory: tempDir)
+
+    #expect(result.html.contains("src=\"data:image/png;base64,iVBORw==\""))
+    #expect(!result.html.contains("src=\"data:image/svg+xml"))
+    #expect(!result.html.contains("javascript:"))
+    // Symlink escaping baseDirectory is NOT inlined.
+    #expect(result.html.contains("src=\"escape.png\""))
+}
+
+@Test func readsUTF8AndLegacyEncodedFiles() throws {
+    let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let utf8URL = tempDir.appendingPathComponent("utf8.md")
+    try "# Café 🚀\n".write(to: utf8URL, atomically: true, encoding: .utf8)
+    #expect(try WebPreviewSupport.readText(from: utf8URL) == "# Café 🚀\n")
+
+    let latin1URL = tempDir.appendingPathComponent("latin1.md")
+    try Data([0x23, 0x20, 0x43, 0x61, 0x66, 0xE9]).write(to: latin1URL)
+    let readLatin1 = try WebPreviewSupport.readText(from: latin1URL)
+    #expect(readLatin1 == "# Café")
+}

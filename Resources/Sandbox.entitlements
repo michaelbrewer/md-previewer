@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.app-sandbox</key>
+    <true/>
+    <!-- Required by macOS WebKit to spawn its out-of-process WebContent XPC helper inside App Sandbox.
+         Document rendering remains strictly offline via `default-src 'none'` CSP. -->
+    <key>com.apple.security.network.client</key>
+    <true/>
+</dict>
+</plist>
