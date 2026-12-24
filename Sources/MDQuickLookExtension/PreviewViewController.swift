@@ -7,6 +7,7 @@ import WebKit
 @objc(PreviewViewController)
 final class PreviewViewController: NSViewController, @preconcurrency QLPreviewingController, WKNavigationDelegate, WKScriptMessageHandler {
     private var webView: WKWebView!
+    private var imageSchemeHandler: LocalImageSchemeHandler!
     private var pendingHandler: (((any Error)?) -> Void)?
     private var fallbackWorkItem: DispatchWorkItem?
     private var loadGeneration: UInt64 = 0
@@ -18,6 +19,7 @@ final class PreviewViewController: NSViewController, @preconcurrency QLPreviewin
         let proxy = WeakScriptMessageHandler(self)
         config.userContentController.add(proxy, name: "mdReady")
         config.userContentController.add(proxy, name: "mdCopy")
+        imageSchemeHandler = WebPreviewSupport.makeImageSchemeHandler(for: config)
         webView = WKWebView(frame: NSRect(origin: .zero, size: preferredContentSize), configuration: config)
         webView.navigationDelegate = self
         webView.setValue(false, forKey: "drawsBackground")
@@ -42,7 +44,7 @@ final class PreviewViewController: NSViewController, @preconcurrency QLPreviewin
             _ = view
 
             pendingHandler = handler
-            waitingForMermaid = WebPreviewSupport.load(rendered, into: webView)
+            waitingForMermaid = WebPreviewSupport.load(rendered, into: webView, schemeHandler: imageSchemeHandler)
 
             let workItem = DispatchWorkItem { [weak self] in
                 guard let self, self.loadGeneration == currentGen else { return }

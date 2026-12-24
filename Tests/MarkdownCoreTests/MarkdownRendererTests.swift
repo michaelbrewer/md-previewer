@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import Testing
 @testable import MarkdownCore
 
@@ -218,7 +220,7 @@ import Testing
     #expect(result.html.contains("href=\"https://example.com\" title=\"Example\""))
 }
 
-@Test func inlinesSafeLocalImagesStripsFragmentsAndBlocksTraversalOrSymlinks() throws {
+@Test func registersSafeLocalImagesAndRendersPlaceholdersForRemoteOrBlockedImages() throws {
     let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let outsideDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -231,6 +233,13 @@ import Testing
     let imgURL = tempDir.appendingPathComponent("my pixel.png")
     try Data([0x89, 0x50, 0x4E, 0x47]).write(to: imgURL)
 
+    let svgURL = tempDir.appendingPathComponent("diagram.svg")
+    try "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"></svg>".write(
+        to: svgURL,
+        atomically: true,
+        encoding: .utf8
+    )
+
     let secretURL = outsideDir.appendingPathComponent("secret.png")
     try Data([0x89, 0x50, 0x4E, 0x47]).write(to: secretURL)
     let symlinkURL = tempDir.appendingPathComponent("escape.png")
@@ -238,18 +247,58 @@ import Testing
 
     let md = """
     ![ok](my%20pixel.png#gh-dark-mode-only)
+    ![vec](diagram.svg)
     ![sym](escape.png)
     ![nope](../etc/passwd)
-    ![svg](data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=)
+    ![badge](https://img.shields.io/badge/build-passing-brightgreen)
     ![js](javascript:alert(1))
     """
     let result = MarkdownRenderer.render(md, baseDirectory: tempDir)
 
-    #expect(result.html.contains("src=\"data:image/png;base64,iVBORw==\""))
-    #expect(!result.html.contains("src=\"data:image/svg+xml"))
+    #expect(result.localImages.count == 2)
+    #expect(result.localImages["1"]?.mime == "image/png")
+    #expect(result.localImages["2"]?.mime == "image/svg+xml")
+    #expect(result.html.contains("src=\"mdlocal://img/1\" alt=\"ok\" loading=\"lazy\" decoding=\"async\""))
+    #expect(result.html.contains("src=\"mdlocal://img/2\" alt=\"vec\" loading=\"lazy\" decoding=\"async\""))
+    #expect(!result.html.contains("src=\"https://"))
     #expect(!result.html.contains("javascript:"))
-    // Symlink escaping baseDirectory is NOT inlined.
-    #expect(result.html.contains("src=\"escape.png\""))
+    // Blocked symlink, traversal, and remote images render clean placeholders.
+    #expect(result.html.contains("class=\"img-placeholder\" title=\"Remote image blocked (offline mode)\">badge</span>"))
+    #expect(result.html.contains("class=\"img-placeholder\" title=\"Local image unavailable\">sym</span>"))
+}
+
+@Test func downscalesOversizedRasterImagesToMaxPixelSize() throws {
+    let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    // Create a 2400x1200 opaque PNG to verify CoreGraphics downscaling to <= 1920px.
+    let bigURL = tempDir.appendingPathComponent("large.png")
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let ctx = CGContext(
+        data: nil,
+        width: 2400,
+        height: 1200,
+        bitsPerComponent: 8,
+        bytesPerRow: 0,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+    )!
+    ctx.setFillColor(CGColor(red: 0.2, green: 0.4, blue: 0.8, alpha: 1))
+    ctx.fill(CGRect(x: 0, y: 0, width: 2400, height: 1200))
+    let cgImg = ctx.makeImage()!
+    let dest = CGImageDestinationCreateWithURL(bigURL as CFURL, "public.png" as CFString, 1, nil)!
+    CGImageDestinationAddImage(dest, cgImg, nil)
+    #expect(CGImageDestinationFinalize(dest))
+
+    let asset = try #require(LocalImageLoader.resolveSafeAsset(relativePath: "large.png", in: tempDir))
+    let loaded = try #require(LocalImageLoader.loadImageData(for: asset))
+    let outSource = try #require(CGImageSourceCreateWithData(loaded.data as CFData, nil))
+    let props = try #require(CGImageSourceCopyPropertiesAtIndex(outSource, 0, nil) as? [CFString: Any])
+    let outW = try #require(props[kCGImagePropertyPixelWidth] as? Int)
+    let outH = try #require(props[kCGImagePropertyPixelHeight] as? Int)
+    #expect(outW == 1920)
+    #expect(outH == 960)
 }
 
 @Test func readsUTF8AndLegacyEncodedFiles() throws {

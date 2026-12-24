@@ -9,14 +9,24 @@ public enum WebPreviewSupport {
     private nonisolated static let maxFileBytes = 10 * 1024 * 1024
     private static var cachedScripts: [URL: WKUserScript] = [:]
 
+    /// Registers a weak-proxied `LocalImageSchemeHandler` on `configuration` for `mdlocal://` URLs.
+    public static func makeImageSchemeHandler(for configuration: WKWebViewConfiguration) -> LocalImageSchemeHandler {
+        let handler = LocalImageSchemeHandler()
+        configuration.setURLSchemeHandler(WeakURLSchemeHandler(handler), forURLScheme: LocalImageLoader.scheme)
+        return handler
+    }
+
     /// Configures `webView`'s user scripts for Mermaid, Highlight.js, and code-block Copy buttons
-    /// (only when needed) and loads the rendered HTML. Returns `true` if Mermaid will signal `mdReady`.
+    /// (only when needed), updates `schemeHandler.allowedImages`, and loads the rendered HTML.
+    /// Returns `true` if Mermaid will signal `mdReady`.
     @discardableResult
     public static func load(
         _ rendered: RenderedMarkdown,
         into webView: WKWebView,
+        schemeHandler: LocalImageSchemeHandler? = nil,
         bundle: Bundle = .main
     ) -> Bool {
+        schemeHandler?.allowedImages = rendered.localImages
         let controller = webView.configuration.userContentController
         controller.removeAllUserScripts()
 

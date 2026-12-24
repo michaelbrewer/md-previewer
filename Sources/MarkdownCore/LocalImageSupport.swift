@@ -1,0 +1,210 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+import WebKit
+
+public struct LocalImageAsset: Sendable, Equatable {
+    public let url: URL
+    public let mime: String
+
+    public init(url: URL, mime: String) {
+        self.url = url
+        self.mime = mime
+    }
+}
+
+public enum LocalImageLoader {
+    public static let scheme = "mdlocal"
+    public static let maxPixelSize = 1920
+    public static let maxSVGBytes = 2 * 1024 * 1024
+    public static let maxRasterFileBytes = 25 * 1024 * 1024
+    public static let maxImagesPerDocument = 30
+
+    public static let allowedRasterMIMEs: Set<String> = [
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp",
+        "image/avif",
+    ]
+
+    public static let allowedImageMIMEs: Set<String> = allowedRasterMIMEs.union(["image/svg+xml"])
+
+    /// Validates that `relativePath` resolves (after stripping `#fragment`/`?query` and resolving symlinks)
+    /// to a readable, allowed image file inside `baseDirectory` within size limits.
+    public static func resolveSafeAsset(relativePath: String, in baseDirectory: URL) -> LocalImageAsset? {
+        let pathOnly = String(relativePath.prefix(while: { $0 != "#" && $0 != "?" }))
+        guard !pathOnly.isEmpty,
+              !pathOnly.contains("://"),
+              !pathOnly.hasPrefix("/") else {
+            return nil
+        }
+
+        let decoded = pathOnly.removingPercentEncoding ?? pathOnly
+        let resolvedBase = baseDirectory.resolvingSymlinksInPath().standardizedFileURL
+        let candidate = baseDirectory.appendingPathComponent(decoded).resolvingSymlinksInPath().standardizedFileURL
+
+        guard candidate.path.hasPrefix(resolvedBase.path + "/") else {
+            return nil
+        }
+
+        guard let mime = UTType(filenameExtension: candidate.pathExtension)?.preferredMIMEType,
+              allowedImageMIMEs.contains(mime) else {
+            return nil
+        }
+
+        guard FileManager.default.isReadableFile(atPath: candidate.path),
+              let attrs = try? FileManager.default.attributesOfItem(atPath: candidate.path),
+              let size = attrs[.size] as? Int,
+              size > 0 else {
+            return nil
+        }
+
+        let limit = (mime == "image/svg+xml") ? maxSVGBytes : maxRasterFileBytes
+        guard size <= limit else {
+            return nil
+        }
+
+        return LocalImageAsset(url: candidate, mime: mime)
+    }
+
+    /// Loads image bytes for serving via `WKURLSchemeHandler`.
+    /// Oversized raster images (> `maxPixelSize` px) are downscaled via `CGImageSource` to prevent
+    /// Quick Look jetsam OOM kills while keeping Retina crispness.
+    public static func loadImageData(for asset: LocalImageAsset) -> (data: Data, mime: String)? {
+        // Keep SVGs and animated GIFs untouched.
+        if asset.mime == "image/svg+xml" || asset.mime == "image/gif" {
+            guard let data = try? Data(contentsOf: asset.url) else { return nil }
+            return (data, asset.mime)
+        }
+
+        guard let source = CGImageSourceCreateWithURL(asset.url as CFURL, nil) else {
+            guard let data = try? Data(contentsOf: asset.url) else { return nil }
+            return (data, asset.mime)
+        }
+
+        let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let width = props?[kCGImagePropertyPixelWidth] as? Int ?? 0
+        let height = props?[kCGImagePropertyPixelHeight] as? Int ?? 0
+
+        if max(width, height) <= maxPixelSize {
+            guard let data = try? Data(contentsOf: asset.url) else { return nil }
+            return (data, asset.mime)
+        }
+
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else {
+            guard let data = try? Data(contentsOf: asset.url) else { return nil }
+            return (data, asset.mime)
+        }
+
+        let hasAlpha: Bool
+        switch cgImage.alphaInfo {
+        case .none, .noneSkipFirst, .noneSkipLast:
+            hasAlpha = false
+        default:
+            hasAlpha = true
+        }
+
+        let outType: UTType = hasAlpha ? .png : .jpeg
+        let outMime = hasAlpha ? "image/png" : "image/jpeg"
+        let mutableData = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(mutableData, outType.identifier as CFString, 1, nil) else {
+            return nil
+        }
+
+        let encodeProps: [CFString: Any] = hasAlpha ? [:] : [kCGImageDestinationLossyCompressionQuality: 0.85]
+        CGImageDestinationAddImage(destination, cgImage, encodeProps as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else {
+            return nil
+        }
+        return (mutableData as Data, outMime)
+    }
+}
+
+/// Serves pre-validated local images registered in `allowedImages` via `mdlocal://img/<token>`.
+/// Tokens are opaque integers mapped during rendering so the handler never parses arbitrary paths.
+@MainActor
+public final class LocalImageSchemeHandler: NSObject, WKURLSchemeHandler {
+    public var allowedImages: [String: LocalImageAsset] = [:]
+    private var activeTasks: [ObjectIdentifier: any WKURLSchemeTask] = [:]
+
+    public override init() {
+        super.init()
+    }
+
+    public func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
+        let taskID = ObjectIdentifier(urlSchemeTask)
+        activeTasks[taskID] = urlSchemeTask
+
+        guard let url = urlSchemeTask.request.url,
+              url.scheme == LocalImageLoader.scheme,
+              url.host == "img" else {
+            fail(taskID)
+            return
+        }
+
+        let token = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let asset = allowedImages[token] else {
+            fail(taskID)
+            return
+        }
+
+        Task { [weak self] in
+            let loaded = await Task.detached(priority: .userInitiated) {
+                LocalImageLoader.loadImageData(for: asset)
+            }.value
+            guard let self, let task = self.activeTasks.removeValue(forKey: taskID) else { return }
+            guard let (data, mime) = loaded else {
+                task.didFailWithError(URLError(.fileDoesNotExist))
+                return
+            }
+            let response = URLResponse(
+                url: url,
+                mimeType: mime,
+                expectedContentLength: data.count,
+                textEncodingName: nil
+            )
+            task.didReceive(response)
+            task.didReceive(data)
+            task.didFinish()
+        }
+    }
+
+    public func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
+        activeTasks.removeValue(forKey: ObjectIdentifier(urlSchemeTask))
+    }
+
+    private func fail(_ id: ObjectIdentifier) {
+        guard let task = activeTasks.removeValue(forKey: id) else { return }
+        task.didFailWithError(URLError(.resourceUnavailable))
+    }
+}
+
+/// Weak proxy preventing WKWebViewConfiguration -> WKURLSchemeHandler retain cycles.
+@MainActor
+final class WeakURLSchemeHandler: NSObject, WKURLSchemeHandler {
+    private weak var target: (any WKURLSchemeHandler)?
+
+    init(_ target: any WKURLSchemeHandler) {
+        self.target = target
+    }
+
+    func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
+        guard let target else {
+            urlSchemeTask.didFailWithError(URLError(.cancelled))
+            return
+        }
+        target.webView(webView, start: urlSchemeTask)
+    }
+
+    func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
+        target?.webView(webView, stop: urlSchemeTask)
+    }
+}

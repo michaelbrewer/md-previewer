@@ -103,9 +103,11 @@ private struct HTMLPreviewView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.userContentController.add(WeakMessageProxy(context.coordinator), name: "mdCopy")
+        let schemeHandler = WebPreviewSupport.makeImageSchemeHandler(for: config)
+        context.coordinator.imageSchemeHandler = schemeHandler
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
-        WebPreviewSupport.load(rendered, into: webView)
+        WebPreviewSupport.load(rendered, into: webView, schemeHandler: schemeHandler)
         return webView
     }
 
@@ -113,6 +115,7 @@ private struct HTMLPreviewView: NSViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        var imageSchemeHandler: LocalImageSchemeHandler?
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             WebPreviewSupport.handleCopyMessage(message)
         }

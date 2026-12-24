@@ -8,5 +8,12 @@
          Document rendering remains strictly offline via `default-src 'none'` CSP. -->
     <key>com.apple.security.network.client</key>
     <true/>
+    <!-- Allows Finder Quick Look to read relative local images (e.g., ./images/diagram.png) alongside
+         Markdown files under the user's home folder. Swift enforces strict same-directory symlink-resolved
+         containment so a Markdown file can never access images outside its own folder. -->
+    <key>com.apple.security.temporary-exception.files.home-relative-path.read-only</key>
+    <array>
+        <string>/</string>
+    </array>
 </dict>
 </plist>

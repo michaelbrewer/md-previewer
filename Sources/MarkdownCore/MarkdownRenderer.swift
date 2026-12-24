@@ -7,6 +7,7 @@ public struct RenderedMarkdown: Sendable {
     public let hasMermaid: Bool
     public let hasCodeBlocks: Bool
     public let hasCopyableCodeBlocks: Bool
+    public let localImages: [String: LocalImageAsset]
 }
 
 public enum MarkdownRenderer {
@@ -165,8 +166,8 @@ public enum MarkdownRenderer {
     """#
 
     /// Renders Markdown into a self-contained HTML document styled for macOS Quick Look.
-    /// When `baseDirectory` is provided, readable raster images inside that directory
-    /// (up to 10 MB, no symlink escapes) are inlined as `data:` URIs.
+    /// When `baseDirectory` is provided, readable images inside that directory (no symlink escapes)
+    /// are registered in `localImages` and referenced via opaque `mdlocal://img/<token>` URLs.
     public static func render(
         _ markdown: String,
         title: String = "Markdown Preview",
@@ -191,7 +192,7 @@ public enum MarkdownRenderer {
         <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:;">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src \(LocalImageLoader.scheme): data:; style-src 'unsafe-inline'; font-src data:;">
         <title>\(escapeHTML(title))</title>
         <style>
         \(stylesheet)
@@ -209,7 +210,8 @@ public enum MarkdownRenderer {
             html: fullHTML,
             hasMermaid: visitor.hasMermaid,
             hasCodeBlocks: visitor.hasCodeBlocks,
-            hasCopyableCodeBlocks: visitor.hasCopyableCodeBlocks
+            hasCopyableCodeBlocks: visitor.hasCopyableCodeBlocks,
+            localImages: visitor.localImages
         )
     }
 
@@ -439,22 +441,15 @@ public enum MarkdownRenderer {
     private struct HTMLVisitor: MarkupVisitor {
         typealias Result = String
 
-        private static let maxInlinedImageBytes = 10 * 1024 * 1024
-        private static let allowedImageMIMEs: Set<String> = [
-            "image/png",
-            "image/jpeg",
-            "image/gif",
-            "image/webp",
-            "image/avif",
-        ]
-
         let baseDirectory: URL?
         var hasMermaid = false
         var hasCodeBlocks = false
         var hasCopyableCodeBlocks = false
         var headings: [HeadingItem] = []
         var openDetailsDepth = 0
+        var localImages: [String: LocalImageAsset] = [:]
         private var slugCounts: [String: Int] = [:]
+        private var localImageCounter = 0
 
         init(baseDirectory: URL?) {
             self.baseDirectory = baseDirectory
@@ -614,10 +609,16 @@ public enum MarkdownRenderer {
         }
 
         mutating func visitImage(_ image: Image) -> String {
-            let alt = MarkdownRenderer.escapeHTML(image.plainText)
+            let altText = image.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let alt = MarkdownRenderer.escapeHTML(altText)
             let titleAttr = image.title.map { " title=\"\(MarkdownRenderer.escapeHTML($0))\"" } ?? ""
-            let src = resolveImageSource(image.source ?? "")
-            return "<img src=\"\(MarkdownRenderer.escapeHTML(src))\" alt=\"\(alt)\"\(titleAttr)>"
+            let raw = (image.source ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if let resolvedSrc = resolveImageSource(raw) {
+                return "<img src=\"\(MarkdownRenderer.escapeHTML(resolvedSrc))\" alt=\"\(alt)\"\(titleAttr) loading=\"lazy\" decoding=\"async\">"
+            }
+
+            return renderImagePlaceholder(altText: altText, rawSource: raw)
         }
 
         mutating func visitTable(_ table: Table) -> String {
@@ -733,46 +734,46 @@ public enum MarkdownRenderer {
             return trimmed
         }
 
-        private func resolveImageSource(_ raw: String) -> String {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return "" }
+        private mutating func resolveImageSource(_ trimmed: String) -> String? {
+            guard !trimmed.isEmpty else { return nil }
 
-            // Allow only safe raster `data:` image URIs (block `data:image/svg+xml`).
+            // Allow safe `data:` image URIs (including SVG, which WebKit renders as opaque graphic inside <img>).
             let lower = trimmed.lowercased()
             if lower.hasPrefix("data:") {
-                for mime in Self.allowedImageMIMEs where lower.hasPrefix("data:\(mime);") {
+                for mime in LocalImageLoader.allowedImageMIMEs where lower.hasPrefix("data:\(mime);") {
                     return trimmed
                 }
-                return ""
+                return nil
             }
 
             let sanitized = sanitizeURL(trimmed)
-            guard sanitized != "#" else { return "" }
+            guard sanitized != "#" else { return nil }
 
-            // Strip GitHub theme fragments (`#gh-dark-mode-only`) and query strings (`?raw=true`) for local lookup.
-            let pathOnly = String(sanitized.prefix(while: { $0 != "#" && $0 != "?" }))
+            // Block remote http/https images in offline mode so visitImage renders a clean placeholder.
+            let sanitizedLower = sanitized.lowercased()
+            if sanitizedLower.hasPrefix("http://") || sanitizedLower.hasPrefix("https://") {
+                return nil
+            }
+
             guard let baseDirectory,
-                  !pathOnly.contains("://"),
-                  !pathOnly.hasPrefix("/"),
-                  !pathOnly.isEmpty else {
-                return sanitized
+                  localImageCounter < LocalImageLoader.maxImagesPerDocument,
+                  let asset = LocalImageLoader.resolveSafeAsset(relativePath: sanitized, in: baseDirectory) else {
+                return nil
             }
 
-            let decoded = pathOnly.removingPercentEncoding ?? pathOnly
-            let resolvedBase = baseDirectory.resolvingSymlinksInPath().standardizedFileURL
-            let candidate = baseDirectory.appendingPathComponent(decoded).resolvingSymlinksInPath().standardizedFileURL
+            localImageCounter += 1
+            let token = String(localImageCounter)
+            localImages[token] = asset
+            return "\(LocalImageLoader.scheme)://img/\(token)"
+        }
 
-            guard candidate.path.hasPrefix(resolvedBase.path + "/"),
-                  let mime = UTType(filenameExtension: candidate.pathExtension)?.preferredMIMEType,
-                  Self.allowedImageMIMEs.contains(mime),
-                  let attrs = try? FileManager.default.attributesOfItem(atPath: candidate.path),
-                  let size = attrs[.size] as? Int,
-                  size <= Self.maxInlinedImageBytes,
-                  let data = try? Data(contentsOf: candidate) else {
-                return sanitized
-            }
-
-            return "data:\(mime);base64,\(data.base64EncodedString())"
+        private func renderImagePlaceholder(altText: String, rawSource: String) -> String {
+            let lower = rawSource.lowercased()
+            let isRemote = lower.hasPrefix("http://") || lower.hasPrefix("https://")
+            let label = altText.isEmpty ? (isRemote ? (URL(string: rawSource)?.host ?? "Remote image") : rawSource) : altText
+            let cleanLabel = label.isEmpty ? "Image" : label
+            let hint = isRemote ? "Remote image blocked (offline mode)" : "Local image unavailable"
+            return "<span class=\"img-placeholder\" title=\"\(MarkdownRenderer.escapeHTML(hint))\">\(MarkdownRenderer.escapeHTML(cleanLabel))</span>"
         }
     }
 
@@ -1163,6 +1164,23 @@ public enum MarkdownRenderer {
         max-width: 100%;
         height: auto;
         border-radius: 6px;
+    }
+
+    .img-placeholder {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.4em;
+        padding: 4px 10px;
+        margin: 2px 0;
+        font-size: 0.85em;
+        color: var(--fg-muted);
+        background: var(--surface);
+        border: 1px dashed var(--border);
+        border-radius: 6px;
+    }
+    .img-placeholder::before {
+        content: "🖼";
+        font-size: 0.95em;
     }
 
     .front-matter {
