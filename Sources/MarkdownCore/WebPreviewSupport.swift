@@ -120,17 +120,18 @@ public enum WebPreviewSupport {
         localLinks: [String: URL] = [:],
         onOpenLocalMarkdown: ((URL, String?) -> Void)? = nil
     ) -> WKNavigationActionPolicy {
-        let scheme = url.scheme?.lowercased()
-        // WebKit's bridged NSURL leaves `url.fragment` nil for `about:blank#<slug>`, so parse via URLComponents.
-        let components = URLComponents(string: url.absoluteString)
-        let fragment = components?.fragment
-        if scheme == "about", components?.path == "blank", let fragment, !fragment.isEmpty {
-            return .allow
+        let absolute = url.absoluteString
+        // WebKit's bridged NSURL/URLComponents differ across macOS versions for opaque `about:blank#<slug>` URLs.
+        if absolute.lowercased().hasPrefix("about:blank#") {
+            let fragment = absolute.dropFirst("about:blank#".count)
+            return fragment.isEmpty ? .cancel : .allow
         }
+        let scheme = url.scheme?.lowercased()
         if scheme == LocalImageLoader.linkScheme, url.host == "doc" {
             let token = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             if let targetURL = localLinks[token] {
-                let nonEmptyFragment = (fragment?.isEmpty == false) ? fragment : nil
+                let rawFragment = url.fragment ?? URLComponents(string: absolute)?.fragment
+                let nonEmptyFragment = (rawFragment?.isEmpty == false) ? rawFragment : nil
                 onOpenLocalMarkdown?(targetURL, nonEmptyFragment)
             }
             return .cancel
