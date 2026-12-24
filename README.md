@@ -19,7 +19,7 @@ By default, macOS Quick Look treats Markdown files as plain text. **MD Previewer
 - **Read Markdown without opening an editor** — Select any `.md` file in Finder and tap <kbd>Space</kbd> to skim READMEs, specs, runbooks, and notes without launching VS Code, Obsidian, or a browser.
 - **Diagrams actually draw** — Embedded Mermaid flowcharts, sequence diagrams, and architecture maps render cleanly on the spot instead of dumping raw diagram syntax.
 - **Readable code, one-click copy** — Automatic syntax highlighting for 35+ languages (including `tf`/`hcl` Terraform, `bash`, `java`, `swift`, `typescript`, `python`, `sql`, `yaml`, `json`, `go`, `rust`, and `dockerfile`) with a hover **Copy** button on every code block.
-- **Built for real GitHub docs** — Long docs automatically get a collapsible **Contents** outline and working `#section` jump links, alongside GitHub callouts (`NOTE`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`), aligned tables, read-only checklists, YAML front matter cards, and common README HTML (`<details>`, `<summary>`, `<a id>`, `<div>`, `<kbd>`, `<br>`, `<sub>`, `<sup>`).
+- **Built for real GitHub docs** — Long docs automatically get a collapsible **Contents** outline, working `#section` jump links, and clickable relative `.md` links (with a **← Back** bar / <kbd>⌘[</kbd> to return), alongside GitHub callouts (`NOTE`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`), aligned tables, read-only checklists, YAML front matter cards, and common README HTML (`<details>`, `<summary>`, `<a id>`, `<div>`, `<kbd>`, `<br>`, `<sub>`, `<sup>`).
 - **Native look, zero tracking** — Automatically follows macOS Light & Dark mode, runs inside Apple's App Sandbox, has zero telemetry, and renders completely offline.
 
 ## Install

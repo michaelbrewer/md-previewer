@@ -63,9 +63,28 @@ public enum WebPreviewSupport {
             ))
         }
 
+        if rendered.hasNavBar {
+            needsJS = true
+            controller.addUserScript(WKUserScript(
+                source: MarkdownRenderer.navBackScript,
+                injectionTime: .atDocumentEnd,
+                forMainFrameOnly: true
+            ))
+        }
+
         webView.configuration.defaultWebpagePreferences.allowsContentJavaScript = needsJS
         webView.loadHTMLString(rendered.html, baseURL: nil)
         return waitingForMermaid
+    }
+
+    /// Scrolls `webView` to the element matching `fragment` (safely JSON-encoded).
+    public static func scrollToFragment(_ fragment: String, in webView: WKWebView) {
+        guard !fragment.isEmpty,
+              let encoded = try? JSONEncoder().encode(fragment),
+              let literal = String(data: encoded, encoding: .utf8) else {
+            return
+        }
+        webView.evaluateJavaScript("document.getElementById(\(literal))?.scrollIntoView();", completionHandler: nil)
     }
 
     /// Handles `mdCopy` messages from the page by writing text to the macOS pasteboard.
@@ -76,8 +95,13 @@ public enum WebPreviewSupport {
     }
 
     /// Navigation policy allowing initial HTML loads and same-document `#anchor` jumps,
-    /// while opening `http`/`https`/`mailto` links in the user's default macOS app.
-    public static func navigationPolicy(for navigationAction: WKNavigationAction) -> WKNavigationActionPolicy {
+    /// routing opaque `mdlink://doc/<token>` clicks to `onOpenLocalMarkdown`,
+    /// and opening `http`/`https`/`mailto` links in the user's default macOS app.
+    public static func navigationPolicy(
+        for navigationAction: WKNavigationAction,
+        localLinks: [String: URL] = [:],
+        onOpenLocalMarkdown: ((URL, String?) -> Void)? = nil
+    ) -> WKNavigationActionPolicy {
         guard navigationAction.navigationType == .linkActivated else {
             return .allow
         }
@@ -88,6 +112,14 @@ public enum WebPreviewSupport {
         // Allow in-document `#heading` jumps on `about:blank#<slug>`.
         if scheme == "about", let fragment = url.fragment, !fragment.isEmpty {
             return .allow
+        }
+        if scheme == LocalImageLoader.linkScheme, url.host == "doc" {
+            let token = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if let targetURL = localLinks[token] {
+                let fragment = (url.fragment?.isEmpty == false) ? url.fragment : nil
+                onOpenLocalMarkdown?(targetURL, fragment)
+            }
+            return .cancel
         }
         if scheme == "http" || scheme == "https" || scheme == "mailto" {
             NSWorkspace.shared.open(url)

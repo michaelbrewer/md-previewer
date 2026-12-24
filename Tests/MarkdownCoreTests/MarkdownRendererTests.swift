@@ -419,3 +419,67 @@ import Testing
     let readLatin1 = try WebPreviewSupport.readText(from: latin1URL)
     #expect(readLatin1 == "# Café")
 }
+
+@Test func resolvesSafeRelativeMarkdownLinksAndBlocksEscapesOrNonMarkdown() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let outside = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let subDir = root.appendingPathComponent("docs/sub")
+    try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+    defer {
+        try? FileManager.default.removeItem(at: root)
+        try? FileManager.default.removeItem(at: outside)
+    }
+
+    let siblingMD = subDir.appendingPathComponent("foo.md")
+    try "# Foo".write(to: siblingMD, atomically: true, encoding: .utf8)
+
+    let parentMD = root.appendingPathComponent("docs/guide.md")
+    try "# Guide".write(to: parentMD, atomically: true, encoding: .utf8)
+
+    let nonMD = root.appendingPathComponent("docs/LICENSE")
+    try "MIT".write(to: nonMD, atomically: true, encoding: .utf8)
+
+    let outsideMD = outside.appendingPathComponent("secret.md")
+    try "# Secret".write(to: outsideMD, atomically: true, encoding: .utf8)
+    let escapeLink = subDir.appendingPathComponent("escape.md")
+    try FileManager.default.createSymbolicLink(at: escapeLink, withDestinationURL: outsideMD)
+
+    let md = """
+    - [Foo](foo.md)
+    - [Guide](../guide.md#install-steps)
+    - [Missing](nope.md)
+    - [License](../LICENSE)
+    - [Escape](escape.md)
+    - [ParentEscape](../../../\(outside.lastPathComponent)/secret.md)
+    - [Injected](mdlink://doc/1)
+    - [External](https://github.com/michaelbrewer/md-previewer/blob/main/LICENSE)
+    """
+
+    let result = MarkdownRenderer.render(
+        md,
+        title: "sub.md",
+        baseDirectory: subDir,
+        linkRoot: root,
+        canGoBack: true
+    )
+
+    #expect(result.hasNavBar)
+    #expect(result.html.contains("<header class=\"nav-bar\">"))
+    #expect(result.html.contains("<button class=\"nav-back\""))
+    #expect(result.localLinks.count == 2)
+    #expect(result.localLinks["1"]?.lastPathComponent == "foo.md")
+    #expect(result.localLinks["2"]?.lastPathComponent == "guide.md")
+    #expect(result.html.contains("href=\"mdlink://doc/1\""))
+    #expect(result.html.contains("href=\"mdlink://doc/2#install-steps\""))
+    // Raw injected mdlink:// is neutered to #.
+    #expect(result.html.contains("<a href=\"#\">Injected</a>"))
+    // External https link remains intact.
+    #expect(result.html.contains("href=\"https://github.com/michaelbrewer/md-previewer/blob/main/LICENSE\""))
+    // Non-markdown, missing, symlink escape, and outside-root links are NOT registered as mdlink://.
+    #expect(!result.html.contains("href=\"mdlink://doc/3\""))
+
+    let rootDoc = MarkdownRenderer.render("# Root", title: "root.md", baseDirectory: subDir, linkRoot: root)
+    #expect(!rootDoc.hasNavBar)
+    #expect(!rootDoc.html.contains("<header class=\"nav-bar\">"))
+}

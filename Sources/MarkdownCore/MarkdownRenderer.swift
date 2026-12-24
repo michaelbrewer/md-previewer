@@ -7,7 +7,9 @@ public struct RenderedMarkdown: Sendable {
     public let hasMermaid: Bool
     public let hasCodeBlocks: Bool
     public let hasCopyableCodeBlocks: Bool
+    public let hasNavBar: Bool
     public let localImages: [String: LocalImageAsset]
+    public let localLinks: [String: URL]
 }
 
 public enum MarkdownRenderer {
@@ -165,24 +167,50 @@ public enum MarkdownRenderer {
     })();
     """#
 
+    /// Handles the in-preview Back button and `⌘[` shortcut when viewing a linked local Markdown file.
+    /// Does not intercept Space, Esc, or arrow keys so Finder Quick Look navigation remains native.
+    public static let navBackScript = #"""
+    (() => {
+        const goBack = () => {
+            try { window.webkit?.messageHandlers?.mdBack?.postMessage(true); } catch (_) {}
+        };
+        document.querySelector('button.nav-back')?.addEventListener('click', goBack);
+        document.addEventListener('keydown', (e) => {
+            if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey && e.key === '[') {
+                e.preventDefault();
+                goBack();
+            }
+        });
+    })();
+    """#
+
     /// Renders Markdown into a self-contained HTML document styled for macOS Quick Look.
     /// When `baseDirectory` is provided, readable images inside that directory (no symlink escapes)
-    /// are registered in `localImages` and referenced via opaque `mdlocal://img/<token>` URLs.
+    /// are registered in `localImages` (`mdlocal://img/<token>`), and readable relative Markdown links
+    /// inside `linkRoot` (defaulting to the user's home folder) are registered in `localLinks` (`mdlink://doc/<token>`).
     public static func render(
         _ markdown: String,
         title: String = "Markdown Preview",
-        baseDirectory: URL? = nil
+        baseDirectory: URL? = nil,
+        linkRoot: URL? = nil,
+        canGoBack: Bool = false
     ) -> RenderedMarkdown {
         let strippedBOM = markdown.hasPrefix("\u{FEFF}") ? String(markdown.dropFirst()) : markdown
         let (frontMatter, bodySource) = extractFrontMatter(from: strippedBOM)
         let document = Document(parsing: bodySource)
-        var visitor = HTMLVisitor(baseDirectory: baseDirectory)
+        var visitor = HTMLVisitor(baseDirectory: baseDirectory, linkRoot: linkRoot)
         var bodyHTML = visitor.visit(document)
         // Auto-close any unclosed allowed HTML tags in LIFO order so malformed HTML cannot break layout.
         bodyHTML += visitor.htmlState.closingTagsForRemaining()
 
         let frontMatterHTML = frontMatter.map(renderFrontMatter) ?? ""
         let tocHTML = renderTableOfContents(visitor.headings)
+        let navBarHTML = canGoBack ? """
+        <header class="nav-bar">
+        <button class="nav-back" type="button" aria-label="Go back">← Back</button>
+        <span class="nav-title">\(escapeHTML(title))</span>
+        </header>
+        """ : ""
 
         let fullHTML = """
         <!DOCTYPE html>
@@ -196,8 +224,8 @@ public enum MarkdownRenderer {
         \(stylesheet)
         </style>
         </head>
-        <body>
-        <article class="markdown-body">
+        <body\(canGoBack ? " class=\"has-nav-bar\"" : "")>
+        \(navBarHTML)<article class="markdown-body">
         \(frontMatterHTML)\(tocHTML)\(bodyHTML)
         </article>
         </body>
@@ -209,7 +237,9 @@ public enum MarkdownRenderer {
             hasMermaid: visitor.hasMermaid,
             hasCodeBlocks: visitor.hasCodeBlocks,
             hasCopyableCodeBlocks: visitor.hasCopyableCodeBlocks,
-            localImages: visitor.localImages
+            hasNavBar: canGoBack,
+            localImages: visitor.localImages,
+            localLinks: visitor.localLinks
         )
     }
 
@@ -601,17 +631,21 @@ public enum MarkdownRenderer {
         typealias Result = String
 
         let baseDirectory: URL?
+        let linkRoot: URL?
         var hasMermaid = false
         var hasCodeBlocks = false
         var hasCopyableCodeBlocks = false
         var headings: [HeadingItem] = []
         var htmlState = HTMLTagState()
         var localImages: [String: LocalImageAsset] = [:]
+        var localLinks: [String: URL] = [:]
         private var slugCounts: [String: Int] = [:]
         private var localImageCounter = 0
+        private var localLinkCounter = 0
 
-        init(baseDirectory: URL?) {
+        init(baseDirectory: URL?, linkRoot: URL? = nil) {
             self.baseDirectory = baseDirectory
+            self.linkRoot = linkRoot
         }
 
         mutating func defaultVisit(_ markup: any Markup) -> String {
@@ -766,9 +800,30 @@ public enum MarkdownRenderer {
         }
 
         mutating func visitLink(_ link: Link) -> String {
-            let href = sanitizeURL(link.destination ?? "")
+            let rawDest = link.destination ?? ""
+            let sanitized = sanitizeURL(rawDest)
+            let href = resolveLocalLinkIfApplicable(sanitized) ?? sanitized
             let titleAttr = link.title.map { " title=\"\(MarkdownRenderer.escapeHTML($0))\"" } ?? ""
             return "<a href=\"\(MarkdownRenderer.escapeHTML(href))\"\(titleAttr)>\(visitChildren(link))</a>"
+        }
+
+        private mutating func resolveLocalLinkIfApplicable(_ sanitizedHref: String) -> String? {
+            guard let baseDirectory,
+                  localLinkCounter < LocalImageLoader.maxLinksPerDocument,
+                  let resolved = LocalImageLoader.resolveSafeMarkdownLink(
+                      relativeHref: sanitizedHref,
+                      relativeTo: baseDirectory,
+                      allowedRoot: linkRoot
+                  ) else {
+                return nil
+            }
+            localLinkCounter += 1
+            let token = String(localLinkCounter)
+            localLinks[token] = resolved.url
+            if let fragment = resolved.fragment, MarkdownRenderer.isSafeHTMLID(fragment) {
+                return "\(LocalImageLoader.linkScheme)://doc/\(token)#\(fragment)"
+            }
+            return "\(LocalImageLoader.linkScheme)://doc/\(token)"
         }
 
         mutating func visitImage(_ image: Image) -> String {
@@ -1018,6 +1073,45 @@ public enum MarkdownRenderer {
         margin: 0 auto;
         padding: 32px 36px 72px;
         word-wrap: break-word;
+    }
+
+    body.has-nav-bar .markdown-body {
+        padding-top: 22px;
+    }
+
+    .nav-bar {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 9px 16px;
+        background: var(--surface);
+        border-bottom: 1px solid var(--border-subtle);
+        font-size: 13px;
+    }
+
+    .nav-back {
+        appearance: none;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--fg);
+        font: inherit;
+        font-weight: 500;
+        padding: 3px 10px;
+        border-radius: 6px;
+        cursor: pointer;
+    }
+    .nav-back:hover { border-color: var(--fg-muted); }
+
+    .nav-title {
+        color: var(--fg-muted);
+        font-family: "SF Mono", ui-monospace, Menlo, monospace;
+        font-size: 12px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
 
     .markdown-body > *:first-child { margin-top: 0; }

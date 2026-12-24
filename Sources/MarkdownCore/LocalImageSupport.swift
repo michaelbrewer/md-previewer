@@ -16,10 +16,16 @@ public struct LocalImageAsset: Sendable, Equatable {
 
 public enum LocalImageLoader {
     public static let scheme = "mdlocal"
+    public static let linkScheme = "mdlink"
     public static let maxPixelSize = 1920
     public static let maxSVGBytes = 2 * 1024 * 1024
     public static let maxRasterFileBytes = 25 * 1024 * 1024
     public static let maxImagesPerDocument = 30
+    public static let maxLinksPerDocument = 500
+
+    public static let allowedMarkdownExtensions: Set<String> = [
+        "md", "markdown", "mdown", "mkd", "mkdn",
+    ]
 
     public static let allowedRasterMIMEs: Set<String> = [
         "image/png",
@@ -67,6 +73,58 @@ public enum LocalImageLoader {
         }
 
         return LocalImageAsset(url: candidate, mime: mime)
+    }
+
+    /// Validates that a relative Markdown link (e.g. `foo.md`, `./sub/doc.md`, `../other.md#sec`)
+    /// resolves (after symlink resolution) to a readable Markdown file inside `allowedRoot`.
+    /// Returns the resolved file URL and optional `#fragment`.
+    public static func resolveSafeMarkdownLink(
+        relativeHref: String,
+        relativeTo baseDirectory: URL,
+        allowedRoot: URL? = nil
+    ) -> (url: URL, fragment: String?)? {
+        let trimmed = relativeHref.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("#"), !trimmed.hasPrefix("/") else {
+            return nil
+        }
+
+        // Split off optional `#fragment` and `?query`.
+        let hashIdx = trimmed.firstIndex(of: "#")
+        let beforeHash = hashIdx.map { String(trimmed[..<$0]) } ?? trimmed
+        let rawFragment = hashIdx.map { String(trimmed[trimmed.index(after: $0)...]) }
+        let fragment = (rawFragment?.isEmpty == false) ? rawFragment : nil
+
+        let pathOnly = String(beforeHash.prefix(while: { $0 != "?" }))
+        guard !pathOnly.isEmpty, !pathOnly.contains(":") else {
+            return nil
+        }
+
+        let decoded = pathOnly.removingPercentEncoding ?? pathOnly
+        let root = (allowedRoot ?? FileManager.default.homeDirectoryForCurrentUser)
+            .resolvingSymlinksInPath()
+            .standardizedFileURL
+        let candidate = baseDirectory
+            .appendingPathComponent(decoded)
+            .resolvingSymlinksInPath()
+            .standardizedFileURL
+
+        let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        guard candidate.path.hasPrefix(rootPrefix) else {
+            return nil
+        }
+
+        guard allowedMarkdownExtensions.contains(candidate.pathExtension.lowercased()) else {
+            return nil
+        }
+
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDir),
+              !isDir.boolValue,
+              FileManager.default.isReadableFile(atPath: candidate.path) else {
+            return nil
+        }
+
+        return (candidate, fragment)
     }
 
     /// Loads image bytes for serving via `WKURLSchemeHandler`.
