@@ -1115,6 +1115,7 @@ public enum MarkdownRenderer {
     }
 
     .markdown-body > *:first-child { margin-top: 0; }
+    body.has-nav-bar [id] { scroll-margin-top: 52px; }
 
     h1, h2, h3, h4, h5, h6 {
         font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Helvetica Neue", sans-serif;

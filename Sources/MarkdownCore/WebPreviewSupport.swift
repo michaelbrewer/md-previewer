@@ -108,16 +108,30 @@ public enum WebPreviewSupport {
         guard let url = navigationAction.request.url else {
             return .cancel
         }
+        return linkNavigationPolicy(
+            for: url,
+            localLinks: localLinks,
+            onOpenLocalMarkdown: onOpenLocalMarkdown
+        )
+    }
+
+    static func linkNavigationPolicy(
+        for url: URL,
+        localLinks: [String: URL] = [:],
+        onOpenLocalMarkdown: ((URL, String?) -> Void)? = nil
+    ) -> WKNavigationActionPolicy {
         let scheme = url.scheme?.lowercased()
-        // Allow in-document `#heading` jumps on `about:blank#<slug>`.
-        if scheme == "about", let fragment = url.fragment, !fragment.isEmpty {
+        // WebKit's bridged NSURL leaves `url.fragment` nil for `about:blank#<slug>`, so parse via URLComponents.
+        let components = URLComponents(string: url.absoluteString)
+        let fragment = components?.fragment
+        if scheme == "about", components?.path == "blank", let fragment, !fragment.isEmpty {
             return .allow
         }
         if scheme == LocalImageLoader.linkScheme, url.host == "doc" {
             let token = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             if let targetURL = localLinks[token] {
-                let fragment = (url.fragment?.isEmpty == false) ? url.fragment : nil
-                onOpenLocalMarkdown?(targetURL, fragment)
+                let nonEmptyFragment = (fragment?.isEmpty == false) ? fragment : nil
+                onOpenLocalMarkdown?(targetURL, nonEmptyFragment)
             }
             return .cancel
         }

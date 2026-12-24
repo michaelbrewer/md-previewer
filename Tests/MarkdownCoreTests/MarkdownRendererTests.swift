@@ -484,3 +484,30 @@ import Testing
     #expect(!rootDoc.html.contains("<header class=\"nav-bar\">"))
     #expect(!LocalImageLoader.realUserHomeDirectory().path.contains("/Library/Containers/"))
 }
+
+@MainActor
+@Test func allowsInDocumentFragmentLinksAndRoutesLocalMarkdownFragments() throws {
+    let aboutAnchor = try #require(NSURL(string: "about:blank#generate-with-the-cli") as URL?)
+    #expect(WebPreviewSupport.linkNavigationPolicy(for: aboutAnchor) == .allow)
+
+    let aboutEmpty = try #require(NSURL(string: "about:blank") as URL?)
+    #expect(WebPreviewSupport.linkNavigationPolicy(for: aboutEmpty) == .cancel)
+
+    let aboutEmptyHash = try #require(NSURL(string: "about:blank#") as URL?)
+    #expect(WebPreviewSupport.linkNavigationPolicy(for: aboutEmptyHash) == .cancel)
+
+    let aboutOther = try #require(NSURL(string: "about:srcdoc#sec") as URL?)
+    #expect(WebPreviewSupport.linkNavigationPolicy(for: aboutOther) == .cancel)
+
+    let target = URL(fileURLWithPath: "/tmp/guide.md")
+    let localLink = try #require(NSURL(string: "mdlink://doc/1#install-steps") as URL?)
+    var opened: (URL, String?)?
+    let policy = WebPreviewSupport.linkNavigationPolicy(
+        for: localLink,
+        localLinks: ["1": target],
+        onOpenLocalMarkdown: { url, frag in opened = (url, frag) }
+    )
+    #expect(policy == .cancel)
+    #expect(opened?.0 == target)
+    #expect(opened?.1 == "install-steps")
+}
