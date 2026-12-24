@@ -29,7 +29,7 @@ let package = Package(
             name: "MDQuickLookExtension",
             dependencies: ["MarkdownCore"],
             swiftSettings: [
-                .unsafeFlags(["-parse-as-library", "-application-extension"]),
+                .unsafeFlags(["-application-extension"]),
             ],
             linkerSettings: [
                 .linkedFramework("AppKit"),
@@ -37,7 +37,6 @@ let package = Package(
                 .linkedFramework("QuickLookUI"),
                 .linkedFramework("UniformTypeIdentifiers"),
                 .linkedFramework("WebKit"),
-                .unsafeFlags(["-Xlinker", "-e", "-Xlinker", "_NSExtensionMain"]),
             ]
         ),
         .testTarget(
