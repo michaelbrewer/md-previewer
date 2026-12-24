@@ -488,7 +488,13 @@ import Testing
 @MainActor
 @Test func allowsInDocumentFragmentLinksAndRoutesLocalMarkdownFragments() throws {
     let aboutAnchor = try #require(NSURL(string: "about:blank#generate-with-the-cli") as URL?)
-    #expect(WebPreviewSupport.linkNavigationPolicy(for: aboutAnchor) == .allow)
+    #expect(
+        WebPreviewSupport.linkNavigationPolicy(for: aboutAnchor) == .allow,
+        "aboutAnchor.absoluteString = \(aboutAnchor.absoluteString)"
+    )
+
+    let aboutSwiftURL = try #require(URL(string: "about:blank#generate-with-the-cli"))
+    #expect(WebPreviewSupport.linkNavigationPolicy(for: aboutSwiftURL) == .allow)
 
     let aboutEmpty = try #require(NSURL(string: "about:blank") as URL?)
     #expect(WebPreviewSupport.linkNavigationPolicy(for: aboutEmpty) == .cancel)

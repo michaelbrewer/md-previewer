@@ -121,10 +121,13 @@ public enum WebPreviewSupport {
         onOpenLocalMarkdown: ((URL, String?) -> Void)? = nil
     ) -> WKNavigationActionPolicy {
         let absolute = url.absoluteString
-        // WebKit's bridged NSURL/URLComponents differ across macOS versions for opaque `about:blank#<slug>` URLs.
-        if absolute.lowercased().hasPrefix("about:blank#") {
-            let fragment = absolute.dropFirst("about:blank#".count)
-            return fragment.isEmpty ? .cancel : .allow
+        let lowerAbsolute = absolute.lowercased()
+        // WebKit's bridged NSURL leaves `url.fragment` nil on `about:blank#<slug>`,
+        // and macOS 15's NSURL->URL bridge can percent-encode `#` as `%23`.
+        for prefix in ["about:blank#", "about:blank%23"] {
+            if lowerAbsolute.hasPrefix(prefix) {
+                return lowerAbsolute.count > prefix.count ? .allow : .cancel
+            }
         }
         let scheme = url.scheme?.lowercased()
         if scheme == LocalImageLoader.linkScheme, url.host == "doc" {
