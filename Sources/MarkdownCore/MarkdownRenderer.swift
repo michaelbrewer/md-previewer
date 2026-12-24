@@ -178,10 +178,8 @@ public enum MarkdownRenderer {
         let document = Document(parsing: bodySource)
         var visitor = HTMLVisitor(baseDirectory: baseDirectory)
         var bodyHTML = visitor.visit(document)
-        // Auto-close any unclosed <details> tags so malformed README HTML cannot break page layout.
-        if visitor.openDetailsDepth > 0 {
-            bodyHTML += String(repeating: "</details>\n", count: visitor.openDetailsDepth)
-        }
+        // Auto-close any unclosed allowed HTML tags in LIFO order so malformed HTML cannot break layout.
+        bodyHTML += visitor.htmlState.closingTagsForRemaining()
 
         let frontMatterHTML = frontMatter.map(renderFrontMatter) ?? ""
         let tocHTML = renderTableOfContents(visitor.headings)
@@ -343,9 +341,133 @@ public enum MarkdownRenderer {
         return out
     }
 
-    /// Strict zero-attribute canonical tag allowlist for common GitHub README inline HTML.
+    private struct HTMLTagState {
+        enum Tag: String {
+            case anchor = "a"
+            case details = "details"
+            case div = "div"
+        }
+
+        private var stack: [Tag] = []
+
+        mutating func open(_ tag: Tag) {
+            stack.append(tag)
+        }
+
+        mutating func close(_ tag: Tag) -> Bool {
+            guard let idx = stack.lastIndex(of: tag) else { return false }
+            stack.remove(at: idx)
+            return true
+        }
+
+        func closingTagsForRemaining() -> String {
+            stack.reversed().map { "</\($0.rawValue)>\n" }.joined()
+        }
+    }
+
+    private struct ParsedTag {
+        let name: String
+        let attributes: [String: String]
+    }
+
+    private static func isHTMLWhitespace(_ ch: Character) -> Bool {
+        ch == " " || ch == "\t" || ch == "\n" || ch == "\r" || ch == "\r\n" || ch == "\u{0C}"
+    }
+
+    private static func isSafeHTMLID(_ value: String) -> Bool {
+        !value.isEmpty && value.utf8.allSatisfy { b in
+            (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(b) ||
+            (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(b) ||
+            (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(b) ||
+            b == UInt8(ascii: "_") || b == UInt8(ascii: ".") ||
+            b == UInt8(ascii: ":") || b == UInt8(ascii: "-")
+        }
+    }
+
+    /// Parses a strict HTML opening tag with quoted attributes (`name="value"` or `name='value'`).
+    /// Rejects nested `<`/`>`, duplicate attributes, unquoted/boolean attributes, or malformed syntax.
+    private static func parseOpeningTag(_ trimmed: String) -> ParsedTag? {
+        guard trimmed.hasPrefix("<"), trimmed.hasSuffix(">") else { return nil }
+        let inner = trimmed.dropFirst().dropLast()
+        guard !inner.isEmpty, !inner.contains("<"), !inner.contains(">") else { return nil }
+
+        var i = inner.startIndex
+        let end = inner.endIndex
+
+        let nameStart = i
+        while i < end, inner[i].isASCII, inner[i].isLetter {
+            i = inner.index(after: i)
+        }
+        guard i > nameStart else { return nil }
+        let tagName = inner[nameStart..<i].lowercased()
+
+        var attributes: [String: String] = [:]
+
+        while i < end {
+            let wsStart = i
+            while i < end, isHTMLWhitespace(inner[i]) {
+                i = inner.index(after: i)
+            }
+            if i == end { break }
+            guard i > wsStart else { return nil }
+
+            let attrStart = i
+            guard inner[i].isASCII, inner[i].isLetter else { return nil }
+            i = inner.index(after: i)
+            while i < end, inner[i].isASCII,
+                  (inner[i].isLetter || inner[i].isNumber || inner[i] == "-" || inner[i] == "_" || inner[i] == ":") {
+                i = inner.index(after: i)
+            }
+            let attrName = inner[attrStart..<i].lowercased()
+            guard attributes[attrName] == nil else { return nil }
+
+            while i < end, isHTMLWhitespace(inner[i]) {
+                i = inner.index(after: i)
+            }
+            guard i < end, inner[i] == "=" else { return nil }
+            i = inner.index(after: i)
+            while i < end, isHTMLWhitespace(inner[i]) {
+                i = inner.index(after: i)
+            }
+            guard i < end, inner[i] == "\"" || inner[i] == "'" else { return nil }
+            let quote = inner[i]
+            i = inner.index(after: i)
+            let valStart = i
+            while i < end, inner[i] != quote {
+                i = inner.index(after: i)
+            }
+            guard i < end else { return nil }
+            attributes[attrName] = String(inner[valStart..<i])
+            i = inner.index(after: i)
+        }
+
+        return ParsedTag(name: tagName, attributes: attributes)
+    }
+
+    /// Returns true when `html` contains only one or more empty canonical `<a id="..."></a>` anchors and whitespace.
+    private static func isAnchorOnlyHTML(_ html: String) -> Bool {
+        var rest = html[...]
+        var count = 0
+        while true {
+            rest = rest.drop(while: isHTMLWhitespace)
+            if rest.isEmpty { return count > 0 }
+            guard rest.hasPrefix("<a id=\"") else { return false }
+            rest = rest.dropFirst("<a id=\"".count)
+            guard let closeQuote = rest.firstIndex(of: "\"") else { return false }
+            let id = String(rest[..<closeQuote])
+            guard isSafeHTMLID(id) else { return false }
+            rest = rest[rest.index(after: closeQuote)...]
+            guard rest.hasPrefix(">") else { return false }
+            rest = rest.dropFirst().drop(while: isHTMLWhitespace)
+            guard rest.hasPrefix("</a>") else { return false }
+            rest = rest.dropFirst("</a>".count)
+            count += 1
+        }
+    }
+
+    /// Strict canonical tag allowlist for common GitHub README / docs HTML.
     /// Returns `nil` for anything outside the allowlist so the caller escapes it safely.
-    private static func canonicalInlineHTML(_ raw: String, openDetailsDepth: inout Int) -> String? {
+    private static func canonicalInlineHTML(_ raw: String, state: inout HTMLTagState) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("<!--") && trimmed.hasSuffix("-->") {
             return ""
@@ -363,24 +485,58 @@ public enum MarkdownRenderer {
         case "<summary>": return "<summary>"
         case "</summary>": return "</summary>"
         case "<details>":
-            openDetailsDepth += 1
+            state.open(.details)
             return "<details>"
         case "<details open>", "<details open=\"\">", "<details open=\"open\">":
-            openDetailsDepth += 1
+            state.open(.details)
             return "<details open>"
         case "</details>":
-            guard openDetailsDepth > 0 else { return "" }
-            openDetailsDepth -= 1
-            return "</details>"
+            return state.close(.details) ? "</details>" : ""
+        case "</a>":
+            return state.close(.anchor) ? "</a>" : ""
+        case "</div>":
+            return state.close(.div) ? "</div>" : ""
+        default:
+            break
+        }
+
+        guard let tag = parseOpeningTag(trimmed) else { return nil }
+        switch tag.name {
+        case "a":
+            guard tag.attributes.count == 1,
+                  let id = tag.attributes["id"] ?? tag.attributes["name"],
+                  isSafeHTMLID(id) else {
+                return nil
+            }
+            state.open(.anchor)
+            return "<a id=\"\(escapeHTML(id))\">"
+        case "div":
+            let allowedDivAttrs: Set<String> = ["id", "class", "align"]
+            guard tag.attributes.keys.allSatisfy({ allowedDivAttrs.contains($0) }) else {
+                return nil
+            }
+            var out = "<div"
+            if let id = tag.attributes["id"] {
+                guard isSafeHTMLID(id) else { return nil }
+                out += " id=\"\(escapeHTML(id))\""
+            }
+            if let rawAlign = tag.attributes["align"] {
+                let align = rawAlign.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard align == "left" || align == "center" || align == "right" else { return nil }
+                out += " class=\"align-\(align)\""
+            }
+            out += ">"
+            state.open(.div)
+            return out
         default:
             return nil
         }
     }
 
-    /// Handles common GitHub README HTML blocks: strips `<!-- ... -->` comments and allows
-    /// canonical `<details>` / `<summary>` / `<br>` / `<kbd>` / `<sub>` / `<sup>` tags.
+    /// Handles common GitHub README / docs HTML blocks: strips `<!-- ... -->` comments and allows
+    /// canonical `<details>` / `<summary>` / `<br>` / `<kbd>` / `<sub>` / `<sup>` / `<a id|name>` / `<div>` tags.
     /// Any other HTML tag causes the whole block to render safely escaped.
-    private static func sanitizeHTMLBlock(_ raw: String, openDetailsDepth: inout Int) -> String? {
+    private static func sanitizeHTMLBlock(_ raw: String, state: inout HTMLTagState) -> String? {
         let strippedComments = stripHTMLComments(raw)
         if strippedComments.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return ""
@@ -389,7 +545,7 @@ public enum MarkdownRenderer {
         // Scan `<...>` tags; every tag in the block must match our strict canonical allowlist.
         var output = ""
         var i = strippedComments.startIndex
-        var pendingDepth = openDetailsDepth
+        var pendingState = state
         var sawAllowedTag = false
 
         while i < strippedComments.endIndex {
@@ -398,7 +554,7 @@ public enum MarkdownRenderer {
                     return nil
                 }
                 let tag = String(strippedComments[i...close])
-                guard let canonical = canonicalInlineHTML(tag, openDetailsDepth: &pendingDepth) else {
+                guard let canonical = canonicalInlineHTML(tag, state: &pendingState) else {
                     return nil
                 }
                 sawAllowedTag = true
@@ -412,7 +568,10 @@ public enum MarkdownRenderer {
         }
 
         guard sawAllowedTag else { return nil }
-        openDetailsDepth = pendingDepth
+        state = pendingState
+        if output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return ""
+        }
         return output + "\n"
     }
 
@@ -446,7 +605,7 @@ public enum MarkdownRenderer {
         var hasCodeBlocks = false
         var hasCopyableCodeBlocks = false
         var headings: [HeadingItem] = []
-        var openDetailsDepth = 0
+        var htmlState = HTMLTagState()
         var localImages: [String: LocalImageAsset] = [:]
         private var slugCounts: [String: Int] = [:]
         private var localImageCounter = 0
@@ -486,7 +645,11 @@ public enum MarkdownRenderer {
         }
 
         mutating func visitParagraph(_ paragraph: Paragraph) -> String {
-            "<p>\(visitChildren(paragraph))</p>\n"
+            let inner = visitChildren(paragraph)
+            if MarkdownRenderer.isAnchorOnlyHTML(inner) {
+                return inner.trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
+            }
+            return "<p>\(inner)</p>\n"
         }
 
         mutating func visitText(_ text: Text) -> String {
@@ -640,14 +803,14 @@ public enum MarkdownRenderer {
         }
 
         mutating func visitHTMLBlock(_ html: HTMLBlock) -> String {
-            if let safe = MarkdownRenderer.sanitizeHTMLBlock(html.rawHTML, openDetailsDepth: &openDetailsDepth) {
+            if let safe = MarkdownRenderer.sanitizeHTMLBlock(html.rawHTML, state: &htmlState) {
                 return safe
             }
             return "<pre class=\"raw-html\"><code>\(MarkdownRenderer.escapeHTML(html.rawHTML))</code></pre>\n"
         }
 
         mutating func visitInlineHTML(_ inlineHTML: InlineHTML) -> String {
-            if let safe = MarkdownRenderer.canonicalInlineHTML(inlineHTML.rawHTML, openDetailsDepth: &openDetailsDepth) {
+            if let safe = MarkdownRenderer.canonicalInlineHTML(inlineHTML.rawHTML, state: &htmlState) {
                 return safe
             }
             return MarkdownRenderer.escapeHTML(inlineHTML.rawHTML)
@@ -892,8 +1055,12 @@ public enum MarkdownRenderer {
 
     p { margin: 0 0 1em; }
 
-    a { color: var(--link); text-decoration: none; }
-    a:hover { text-decoration: underline; }
+    .align-left { text-align: left; }
+    .align-center { text-align: center; }
+    .align-right { text-align: right; }
+
+    a[href] { color: var(--link); text-decoration: none; }
+    a[href]:hover { text-decoration: underline; }
 
     hr {
         border: 0;

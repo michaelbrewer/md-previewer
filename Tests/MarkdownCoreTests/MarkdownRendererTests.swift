@@ -122,6 +122,110 @@ import Testing
     #expect(result.html.contains("<p>Still inside.</p>\n</details>"))
 }
 
+@Test func rendersSafeAnchorTagsAndEscapesUnsafeAnchors() {
+    let md = """
+    <a id="what-is-a-support-bundle"></a>
+
+    ## Bundle contents
+
+    <a name="legacy"></a>
+
+    <a id='single-quote_1.2:a'></a>
+
+    Inline <a id="mid"></a>text.
+
+    <a id="ok" href="javascript:alert(1)">bad</a>
+
+    <a onclick="alert(1)">bad2</a>
+
+    <a id="has space"></a>
+
+    <a id="dangling">
+    """
+    let result = MarkdownRenderer.render(md)
+    #expect(result.html.contains("<a id=\"what-is-a-support-bundle\"></a>\n<h2 id=\"bundle-contents\">"))
+    #expect(!result.html.contains("<p><a id=\"what-is-a-support-bundle\"></a></p>"))
+    #expect(result.html.contains("<a id=\"legacy\"></a>\n"))
+    #expect(result.html.contains("<a id=\"single-quote_1.2:a\"></a>\n"))
+    #expect(result.html.contains("<p>Inline <a id=\"mid\"></a>text.</p>"))
+    #expect(!result.html.contains("&lt;a id=\"what-is-a-support-bundle\""))
+    #expect(!result.html.contains("&lt;a id=&quot;what-is-a-support-bundle&quot;"))
+    #expect(!result.html.contains("&lt;a name=&quot;legacy&quot;"))
+    // Unsafe anchors stay escaped.
+    #expect(result.html.contains("&lt;a id=&quot;ok&quot; href=&quot;javascript:alert(1)&quot;&gt;"))
+    #expect(result.html.contains("&lt;a onclick=&quot;alert(1)&quot;&gt;"))
+    #expect(result.html.contains("&lt;a id=&quot;has space&quot;&gt;"))
+    // Unclosed safe anchor auto-closes before </article>.
+    #expect(result.html.contains("<a id=\"dangling\">"))
+    #expect(result.html.contains("</a>\n\n</article>"))
+
+    // Unmatched closing </a> is never emitted raw.
+    let unmatched = MarkdownRenderer.render("Hello</a>world")
+    #expect(!unmatched.html.contains("</a>"))
+}
+
+@Test func rendersSafeStructuralDivsAndEscapesUnsafeDivs() {
+    let md = """
+    <div class="cards">
+
+    - One
+    - Two
+
+    </div>
+
+    <div align="center">
+
+    Centered copy.
+
+    </div>
+
+    <div id="sec" class="external-class" align="RIGHT">
+
+    Section body.
+
+    </div>
+
+    <div onclick="alert(1)">bad click</div>
+
+    <div style="position:fixed">bad style</div>
+
+    <div data-x="1">bad data</div>
+
+    <div align="justify">bad align</div>
+
+    <div id="has space">bad id</div>
+
+    <div id="unclosed">
+
+    Still open.
+    """
+    let result = MarkdownRenderer.render(md)
+    #expect(result.html.contains("<div>\n\n<ul>"))
+    #expect(!result.html.contains("cards"))
+    #expect(!result.html.contains("external-class"))
+    #expect(result.html.contains("<div class=\"align-center\">"))
+    #expect(result.html.contains("<div id=\"sec\" class=\"align-right\">"))
+    #expect(result.html.contains(".align-center { text-align: center; }"))
+    // Unsafe divs stay escaped (including invalid id/align values).
+    #expect(result.html.contains("&lt;div onclick=&quot;alert(1)&quot;&gt;"))
+    #expect(result.html.contains("&lt;div style=&quot;position:fixed&quot;&gt;"))
+    #expect(result.html.contains("&lt;div data-x=&quot;1&quot;&gt;"))
+    #expect(result.html.contains("&lt;div align=&quot;justify&quot;&gt;"))
+    #expect(result.html.contains("&lt;div id=&quot;has space&quot;&gt;"))
+    // Unclosed safe div auto-closes before </article>.
+    #expect(result.html.contains("<div id=\"unclosed\">"))
+    #expect(result.html.contains("<p>Still open.</p>\n</div>\n\n</article>"))
+
+    // Nested unclosed tags auto-close in LIFO order.
+    let nested = MarkdownRenderer.render("<details>\n<summary>S</summary>\n\n<div>\n\nBody")
+    #expect(nested.html.contains("<p>Body</p>\n</div>\n</details>\n\n</article>"))
+
+    // Unmatched closing </div> is dropped, not emitted raw.
+    let unmatched = MarkdownRenderer.render("</div>\n\nHello")
+    #expect(!unmatched.html.contains("</div>"))
+    #expect(!unmatched.html.contains("raw-html"))
+}
+
 @Test func frontMatterHandlesBOMCRLFAndIgnoresPlainHorizontalRule() {
     let hrDoc = "---\n\nNot front matter.\n\n---\n"
     let hrResult = MarkdownRenderer.render(hrDoc)
