@@ -1,6 +1,6 @@
 cask "md-previewer" do
-  version "1.0.0"
-  sha256 "786f71784f5e1947f035e20fea93556599f8135ae8f0f355ccb203056bacf985"
+  version "1.0.1"
+  sha256 "a03642e850ddf1ac18893f34b8291198f92c75e7cf1ad32f93ace2eeb701b5cf"
 
   url "https://github.com/michaelbrewer/md-previewer/releases/download/v#{version}/MDPreviewer-#{version}.dmg"
   name "MD Previewer"
