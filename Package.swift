@@ -35,7 +35,6 @@ let package = Package(
                 .linkedFramework("AppKit"),
                 .linkedFramework("Quartz"),
                 .linkedFramework("QuickLookUI"),
-                .linkedFramework("UniformTypeIdentifiers"),
                 .linkedFramework("WebKit"),
             ]
         ),

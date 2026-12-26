@@ -31,7 +31,7 @@ for arg in "$@"; do
 done
 
 VERSION="${VERSION:-$(tr -d '[:space:]' < "$ROOT/VERSION")}"
-BUILD_NUMBER="${BUILD_NUMBER:-1}"
+BUILD_NUMBER="${BUILD_NUMBER:-$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$ROOT/Resources/App-Info.plist")}"
 
 # Ensure pinned offline JS assets are present and verified.
 "$ROOT/scripts/fetch-assets.sh"

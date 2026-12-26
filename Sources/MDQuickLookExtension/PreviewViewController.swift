@@ -13,6 +13,7 @@ final class PreviewViewController: NSViewController, @preconcurrency QLPreviewin
     private var pendingHandler: (((any Error)?) -> Void)?
     private var fallbackWorkItem: DispatchWorkItem?
     private var loadGeneration: UInt64 = 0
+    private var currentNavigation: WKNavigation?
     private var waitingForMermaid = false
     private var currentFileURL: URL?
     private var history: [URL] = []
@@ -22,10 +23,11 @@ final class PreviewViewController: NSViewController, @preconcurrency QLPreviewin
     override func loadView() {
         preferredContentSize = CGSize(width: 980, height: 820)
         let config = WKWebViewConfiguration()
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
         let proxy = WeakScriptMessageHandler(self)
-        config.userContentController.add(proxy, name: "mdReady")
-        config.userContentController.add(proxy, name: "mdCopy")
-        config.userContentController.add(proxy, name: "mdBack")
+        config.userContentController.add(proxy, contentWorld: .defaultClient, name: "mdReady")
+        config.userContentController.add(proxy, contentWorld: .defaultClient, name: "mdCopy")
+        config.userContentController.add(proxy, contentWorld: .defaultClient, name: "mdBack")
         imageSchemeHandler = WebPreviewSupport.makeImageSchemeHandler(for: config)
         webView = WKWebView(frame: NSRect(origin: .zero, size: preferredContentSize), configuration: config)
         webView.navigationDelegate = self
@@ -41,30 +43,47 @@ final class PreviewViewController: NSViewController, @preconcurrency QLPreviewin
     private func loadDocument(
         at url: URL,
         fragment: String?,
+        pushToHistory: URL? = nil,
         completionHandler handler: (((any Error)?) -> Void)?
     ) {
         // Complete any superseded request and cancel stale timeout timers on controller reuse.
         finishPreview(error: nil)
         loadGeneration &+= 1
+        currentNavigation = nil
         let currentGen = loadGeneration
 
         do {
             let markdown = try WebPreviewSupport.readText(from: url)
+            var nextHistory = history
+            if let previous = pushToHistory {
+                nextHistory.append(previous)
+                if nextHistory.count > Self.maxHistoryDepth {
+                    nextHistory.removeFirst(nextHistory.count - Self.maxHistoryDepth)
+                }
+            }
             let rendered = MarkdownRenderer.render(
                 markdown,
                 title: url.lastPathComponent,
                 baseDirectory: url.deletingLastPathComponent(),
-                canGoBack: !history.isEmpty
+                canGoBack: !nextHistory.isEmpty
             )
 
             // Ensure view & webView are initialized.
             _ = view
 
+            history = nextHistory
             currentFileURL = url
             currentLocalLinks = rendered.localLinks
             pendingFragment = fragment
             pendingHandler = handler
-            waitingForMermaid = WebPreviewSupport.load(rendered, into: webView, schemeHandler: imageSchemeHandler)
+            let loadResult = WebPreviewSupport.load(
+                rendered,
+                into: webView,
+                schemeHandler: imageSchemeHandler,
+                generation: currentGen
+            )
+            currentNavigation = loadResult.navigation
+            waitingForMermaid = loadResult.waitingForMermaid
 
             if handler != nil {
                 let workItem = DispatchWorkItem { [weak self] in
@@ -80,13 +99,7 @@ final class PreviewViewController: NSViewController, @preconcurrency QLPreviewin
     }
 
     private func navigateToLocalMarkdown(_ targetURL: URL, fragment: String?) {
-        if let current = currentFileURL {
-            history.append(current)
-            if history.count > Self.maxHistoryDepth {
-                history.removeFirst(history.count - Self.maxHistoryDepth)
-            }
-        }
-        loadDocument(at: targetURL, fragment: fragment, completionHandler: nil)
+        loadDocument(at: targetURL, fragment: fragment, pushToHistory: currentFileURL, completionHandler: nil)
     }
 
     private func navigateBack() {
@@ -95,6 +108,7 @@ final class PreviewViewController: NSViewController, @preconcurrency QLPreviewin
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard let navigation, navigation === currentNavigation else { return }
         if !waitingForMermaid {
             scrollToPendingFragmentIfNeeded()
             finishPreview(error: nil)
@@ -102,11 +116,18 @@ final class PreviewViewController: NSViewController, @preconcurrency QLPreviewin
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        guard let navigation, navigation === currentNavigation, !isCancelledError(error) else { return }
         finishPreview(error: error)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        guard let navigation, navigation === currentNavigation, !isCancelledError(error) else { return }
         finishPreview(error: error)
+    }
+
+    private func isCancelledError(_ error: any Error) -> Bool {
+        let nsError = error as NSError
+        return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
     }
 
     func webView(
@@ -127,6 +148,7 @@ final class PreviewViewController: NSViewController, @preconcurrency QLPreviewin
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         switch message.name {
         case "mdReady":
+            guard let gen = message.body as? String, gen == String(loadGeneration) else { return }
             scrollToPendingFragmentIfNeeded()
             finishPreview(error: nil)
         case "mdCopy":
@@ -150,17 +172,5 @@ final class PreviewViewController: NSViewController, @preconcurrency QLPreviewin
         guard let handler = pendingHandler else { return }
         pendingHandler = nil
         handler(error)
-    }
-}
-
-private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
-    private weak var target: (any WKScriptMessageHandler)?
-
-    init(_ target: any WKScriptMessageHandler) {
-        self.target = target
-    }
-
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        target?.userContentController(userContentController, didReceive: message)
     }
 }

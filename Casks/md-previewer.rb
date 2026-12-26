@@ -22,6 +22,10 @@ cask "md-previewer" do
   ]
 
   caveats <<~EOS
+    Ad-hoc signed releases are quarantined by macOS Gatekeeper. Clear the
+    quarantine flag before opening the app:
+      xattr -dr com.apple.quarantine /Applications/MDPreviewer.app
+
     To activate the Finder Quick Look extension:
       1. Open MDPreviewer.app once to register the extension.
       2. Enable "MD Previewer Quick Look" in:

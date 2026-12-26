@@ -18,63 +18,62 @@ public enum WebPreviewSupport {
 
     /// Configures `webView`'s user scripts for Mermaid, Highlight.js, and code-block Copy buttons
     /// (only when needed), updates `schemeHandler.allowedImages`, and loads the rendered HTML.
-    /// Returns `true` if Mermaid will signal `mdReady`.
+    /// Returns the started `WKNavigation` and whether Mermaid will signal `mdReady`.
     @discardableResult
     public static func load(
         _ rendered: RenderedMarkdown,
         into webView: WKWebView,
         schemeHandler: LocalImageSchemeHandler? = nil,
-        bundle: Bundle = .main
-    ) -> Bool {
+        bundle: Bundle = .main,
+        generation: UInt64 = 0
+    ) -> (navigation: WKNavigation?, waitingForMermaid: Bool) {
         schemeHandler?.allowedImages = rendered.localImages
         let controller = webView.configuration.userContentController
         controller.removeAllUserScripts()
 
-        var needsJS = false
         var waitingForMermaid = false
 
         if rendered.hasMermaid, let mermaidScript = loadCachedScript(named: "mermaid.min", bundle: bundle) {
-            needsJS = true
             waitingForMermaid = true
             controller.addUserScript(mermaidScript)
             controller.addUserScript(WKUserScript(
-                source: MarkdownRenderer.mermaidInitScript,
+                source: MarkdownRenderer.mermaidInitScript(generation: generation),
                 injectionTime: .atDocumentEnd,
-                forMainFrameOnly: true
+                forMainFrameOnly: true,
+                in: .defaultClient
             ))
         }
 
         if rendered.hasCodeBlocks, let hljsScript = loadCachedScript(named: "highlight.min", bundle: bundle) {
-            needsJS = true
             controller.addUserScript(hljsScript)
             controller.addUserScript(WKUserScript(
                 source: MarkdownRenderer.highlightInitScript,
                 injectionTime: .atDocumentEnd,
-                forMainFrameOnly: true
+                forMainFrameOnly: true,
+                in: .defaultClient
             ))
         }
 
         if rendered.hasCopyableCodeBlocks {
-            needsJS = true
             controller.addUserScript(WKUserScript(
                 source: MarkdownRenderer.copyCodeScript,
                 injectionTime: .atDocumentEnd,
-                forMainFrameOnly: true
+                forMainFrameOnly: true,
+                in: .defaultClient
             ))
         }
 
         if rendered.hasNavBar {
-            needsJS = true
             controller.addUserScript(WKUserScript(
                 source: MarkdownRenderer.navBackScript,
                 injectionTime: .atDocumentEnd,
-                forMainFrameOnly: true
+                forMainFrameOnly: true,
+                in: .defaultClient
             ))
         }
 
-        webView.configuration.defaultWebpagePreferences.allowsContentJavaScript = needsJS
-        webView.loadHTMLString(rendered.html, baseURL: nil)
-        return waitingForMermaid
+        let navigation = webView.loadHTMLString(rendered.html, baseURL: nil)
+        return (navigation, waitingForMermaid)
     }
 
     /// Scrolls `webView` to the element matching `fragment` (safely JSON-encoded).
@@ -84,7 +83,12 @@ public enum WebPreviewSupport {
               let literal = String(data: encoded, encoding: .utf8) else {
             return
         }
-        webView.evaluateJavaScript("document.getElementById(\(literal))?.scrollIntoView();", completionHandler: nil)
+        webView.evaluateJavaScript(
+            "document.getElementById(\(literal))?.scrollIntoView();",
+            in: nil,
+            in: .defaultClient,
+            completionHandler: nil
+        )
     }
 
     /// Handles `mdCopy` messages from the page by writing text to the macOS pasteboard.
@@ -181,7 +185,7 @@ public enum WebPreviewSupport {
             return cached
         }
         guard let source = try? String(contentsOf: url, encoding: .utf8) else { return nil }
-        let script = WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+        let script = WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient)
         cachedScripts[url] = script
         return script
     }
@@ -198,5 +202,19 @@ public enum WebPreviewSupport {
             return appexResource
         }
         return nil
+    }
+}
+
+/// Weak proxy preventing WKUserContentController -> WKScriptMessageHandler retain cycles.
+@MainActor
+public final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    private weak var target: (any WKScriptMessageHandler)?
+
+    public init(_ target: any WKScriptMessageHandler) {
+        self.target = target
+    }
+
+    public func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
     }
 }

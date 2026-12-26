@@ -39,12 +39,15 @@ swift test
 
 ### Option 2 — Homebrew Cask
 
-Once a GitHub Release is published, install via this repository's Homebrew Cask ([Casks/md-previewer.rb](Casks/md-previewer.rb)):
+Install via this repository's Homebrew Cask ([Casks/md-previewer.rb](Casks/md-previewer.rb)):
 
 ```bash
 brew tap michaelbrewer/md-previewer https://github.com/michaelbrewer/md-previewer
 brew install --cask md-previewer
+xattr -dr com.apple.quarantine /Applications/MDPreviewer.app
 ```
+
+Clearing the quarantine flag is needed while release DMGs are ad-hoc signed (not notarized with a paid Apple Developer ID); then open **MDPreviewer.app** once to register the Quick Look extension.
 
 ### Option 3 — GitHub Releases DMG
 
@@ -67,11 +70,11 @@ If Finder still shows plain text after installing:
 
 ## Security & Offline Design
 
-- All HTML is rendered offline with `Content-Security-Policy: default-src 'none'; img-src mdlocal: data:; style-src 'unsafe-inline'; font-src data:;`.
+- All HTML is rendered offline with `Content-Security-Policy: default-src 'none'; img-src mdlocal: data:; style-src 'unsafe-inline'; font-src data:;` and document-level JavaScript disabled in `WKWebView` (`allowsContentJavaScript = false`).
 - Remote `https://` images are blocked (no tracking pixels or outbound requests) and shown as clean alt-text placeholders instead of broken image icons.
 - Local relative images (`./images/*.png`, `*.svg`, etc.) are streamed on demand via a token-based `mdlocal://` `WKURLSchemeHandler` with lazy loading, strict symlink-resolved containment inside the `.md` file's own folder, and automatic CoreGraphics downscaling to ≤1920px Retina to avoid Quick Look memory spikes.
 - Raw HTML and unsafe URL schemes (`javascript:`, `vbscript:`, `data:text/html`, `file:`) are escaped or blocked via a strict allowlist.
-- `Resources/Sandbox.entitlements` enables `com.apple.security.app-sandbox`, `com.apple.security.network.client` (required by macOS WebKit to spawn its out-of-process `WebContent` XPC helper; outbound network requests remain blocked by CSP), and `com.apple.security.temporary-exception.files.home-relative-path.read-only` (`["/"]`) so Finder Quick Look can read sibling image assets alongside Markdown files under `~`.
+- `Resources/Sandbox.entitlements` enables `com.apple.security.app-sandbox`, `com.apple.security.network.client` (required by macOS WebKit to spawn its out-of-process `WebContent` XPC helper; outbound network requests remain blocked by CSP), and `com.apple.security.temporary-exception.files.home-relative-path.read-only` (`["/"]`) for two bounded features under `~`: same-folder local images (symlink-resolved; `../` image traversal stays blocked by design) and home-bounded clickable relative Markdown links (restricted to Markdown extensions).
 
 ## Packaging & Release
 

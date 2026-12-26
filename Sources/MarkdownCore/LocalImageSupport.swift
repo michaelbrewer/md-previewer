@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import os
 import UniformTypeIdentifiers
 import WebKit
 
@@ -37,6 +38,34 @@ public enum LocalImageLoader {
 
     public static let allowedImageMIMEs: Set<String> = allowedRasterMIMEs.union(["image/svg+xml"])
 
+    /// Resolves `relativePath` (after percent-decoding and symlink resolution) relative to `baseDirectory`
+    /// and verifies it is a readable regular file strictly inside `allowedRoot`.
+    private static func resolveContainedRegularFile(
+        relativePath: String,
+        relativeTo baseDirectory: URL,
+        allowedRoot: URL
+    ) -> (url: URL, size: Int)? {
+        let decoded = relativePath.removingPercentEncoding ?? relativePath
+        let root = allowedRoot.resolvingSymlinksInPath().standardizedFileURL
+        let candidate = baseDirectory
+            .appendingPathComponent(decoded)
+            .resolvingSymlinksInPath()
+            .standardizedFileURL
+
+        let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        guard candidate.path.hasPrefix(rootPrefix) else {
+            return nil
+        }
+
+        guard FileManager.default.isReadableFile(atPath: candidate.path),
+              let attrs = try? FileManager.default.attributesOfItem(atPath: candidate.path),
+              attrs[.type] as? FileAttributeType == .typeRegular,
+              let size = attrs[.size] as? Int else {
+            return nil
+        }
+        return (candidate, size)
+    }
+
     /// Validates that `relativePath` resolves (after stripping `#fragment`/`?query` and resolving symlinks)
     /// to a readable, allowed image file inside `baseDirectory` within size limits.
     public static func resolveSafeAsset(relativePath: String, in baseDirectory: URL) -> LocalImageAsset? {
@@ -47,23 +76,16 @@ public enum LocalImageLoader {
             return nil
         }
 
-        let decoded = pathOnly.removingPercentEncoding ?? pathOnly
-        let resolvedBase = baseDirectory.resolvingSymlinksInPath().standardizedFileURL
-        let candidate = baseDirectory.appendingPathComponent(decoded).resolvingSymlinksInPath().standardizedFileURL
-
-        guard candidate.path.hasPrefix(resolvedBase.path + "/") else {
+        guard let (candidate, size) = resolveContainedRegularFile(
+            relativePath: pathOnly,
+            relativeTo: baseDirectory,
+            allowedRoot: baseDirectory
+        ), size > 0 else {
             return nil
         }
 
         guard let mime = UTType(filenameExtension: candidate.pathExtension)?.preferredMIMEType,
               allowedImageMIMEs.contains(mime) else {
-            return nil
-        }
-
-        guard FileManager.default.isReadableFile(atPath: candidate.path),
-              let attrs = try? FileManager.default.attributesOfItem(atPath: candidate.path),
-              let size = attrs[.size] as? Int,
-              size > 0 else {
             return nil
         }
 
@@ -108,28 +130,15 @@ public enum LocalImageLoader {
             return nil
         }
 
-        let decoded = pathOnly.removingPercentEncoding ?? pathOnly
-        let root = (allowedRoot ?? realUserHomeDirectory())
-            .resolvingSymlinksInPath()
-            .standardizedFileURL
-        let candidate = baseDirectory
-            .appendingPathComponent(decoded)
-            .resolvingSymlinksInPath()
-            .standardizedFileURL
-
-        let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        guard candidate.path.hasPrefix(rootPrefix) else {
+        guard let (candidate, _) = resolveContainedRegularFile(
+            relativePath: pathOnly,
+            relativeTo: baseDirectory,
+            allowedRoot: allowedRoot ?? realUserHomeDirectory()
+        ) else {
             return nil
         }
 
         guard allowedMarkdownExtensions.contains(candidate.pathExtension.lowercased()) else {
-            return nil
-        }
-
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDir),
-              !isDir.boolValue,
-              FileManager.default.isReadableFile(atPath: candidate.path) else {
             return nil
         }
 
@@ -200,57 +209,76 @@ public enum LocalImageLoader {
 @MainActor
 public final class LocalImageSchemeHandler: NSObject, WKURLSchemeHandler {
     public var allowedImages: [String: LocalImageAsset] = [:]
-    private var activeTasks: [ObjectIdentifier: any WKURLSchemeTask] = [:]
+    private var nextRequestID: UInt64 = 0
+    private var activeTasks: [ObjectIdentifier: (id: UInt64, task: any WKURLSchemeTask)] = [:]
+    // Serializes image decoding/downscaling so large galleries stay under Quick Look's jetsam limit.
+    private let loaderQueue = DispatchQueue(
+        label: "io.github.michaelbrewer.md-previewer.image-loader",
+        qos: .userInitiated
+    )
+    private let pendingIDs = OSAllocatedUnfairLock(initialState: Set<UInt64>())
 
     public override init() {
         super.init()
     }
 
     public func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
-        let taskID = ObjectIdentifier(urlSchemeTask)
-        activeTasks[taskID] = urlSchemeTask
+        let objID = ObjectIdentifier(urlSchemeTask)
+        nextRequestID &+= 1
+        let requestID = nextRequestID
+        activeTasks[objID] = (requestID, urlSchemeTask)
 
         guard let url = urlSchemeTask.request.url,
               url.scheme == LocalImageLoader.scheme,
               url.host == "img" else {
-            fail(taskID)
+            fail(objID)
             return
         }
 
         let token = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let asset = allowedImages[token] else {
-            fail(taskID)
+            fail(objID)
             return
         }
 
-        Task { [weak self] in
-            let loaded = await Task.detached(priority: .userInitiated) {
-                LocalImageLoader.loadImageData(for: asset)
-            }.value
-            guard let self, let task = self.activeTasks.removeValue(forKey: taskID) else { return }
-            guard let (data, mime) = loaded else {
-                task.didFailWithError(URLError(.fileDoesNotExist))
-                return
+        pendingIDs.withLock { _ = $0.insert(requestID) }
+        let pending = pendingIDs
+        loaderQueue.async { [weak self] in
+            guard self != nil, pending.withLock({ $0.remove(requestID) != nil }) else { return }
+            let loaded = LocalImageLoader.loadImageData(for: asset)
+            Task { @MainActor [weak self] in
+                guard let self,
+                      let entry = self.activeTasks[objID],
+                      entry.id == requestID else { return }
+                self.activeTasks.removeValue(forKey: objID)
+                let task = entry.task
+                guard let (data, mime) = loaded else {
+                    task.didFailWithError(URLError(.fileDoesNotExist))
+                    return
+                }
+                let response = URLResponse(
+                    url: url,
+                    mimeType: mime,
+                    expectedContentLength: data.count,
+                    textEncodingName: nil
+                )
+                task.didReceive(response)
+                task.didReceive(data)
+                task.didFinish()
             }
-            let response = URLResponse(
-                url: url,
-                mimeType: mime,
-                expectedContentLength: data.count,
-                textEncodingName: nil
-            )
-            task.didReceive(response)
-            task.didReceive(data)
-            task.didFinish()
         }
     }
 
     public func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
-        activeTasks.removeValue(forKey: ObjectIdentifier(urlSchemeTask))
+        let objID = ObjectIdentifier(urlSchemeTask)
+        if let requestID = activeTasks.removeValue(forKey: objID)?.id {
+            pendingIDs.withLock { _ = $0.remove(requestID) }
+        }
     }
 
-    private func fail(_ id: ObjectIdentifier) {
-        guard let task = activeTasks.removeValue(forKey: id) else { return }
-        task.didFailWithError(URLError(.resourceUnavailable))
+    private func fail(_ objID: ObjectIdentifier) {
+        guard let entry = activeTasks.removeValue(forKey: objID) else { return }
+        entry.task.didFailWithError(URLError(.resourceUnavailable))
     }
 }
 

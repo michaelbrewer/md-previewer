@@ -517,3 +517,68 @@ import Testing
     #expect(opened?.0 == target)
     #expect(opened?.1 == "install-steps")
 }
+
+@Test func frontMatterParsesListsMultiLineScalarsAndDropsEmptyKeys() {
+    let md = """
+    ---
+    title: Guide
+    tags:
+      - swift
+      - macos
+    description: >
+      Line one
+      Line two
+    notes: |-
+      Alpha
+      Beta
+    summary: Run build.sh
+      - fast
+    authors:
+      - name: Alice
+        role: Maintainer
+      - name: Bob
+    empty:
+    empty_block: >
+    ---
+
+    # Body
+    """
+    let result = MarkdownRenderer.render(md)
+    #expect(result.html.contains("<th>title</th><td>Guide</td>"))
+    #expect(result.html.contains("<th>tags</th><td>swift, macos</td>"))
+    #expect(result.html.contains("<th>description</th><td>Line one Line two</td>"))
+    #expect(result.html.contains("<th>notes</th><td>Alpha Beta</td>"))
+    #expect(result.html.contains("<th>summary</th><td>Run build.sh - fast</td>"))
+    #expect(result.html.contains("<th>authors</th><td>name: Alice role: Maintainer, name: Bob</td>"))
+    #expect(!result.html.contains("<th>empty</th>"))
+    #expect(!result.html.contains("<th>empty_block</th>"))
+    #expect(result.html.contains("<h1 id=\"body\">Body"))
+
+    // Leading list/indented lines without a preceding key are rejected as non-front-matter.
+    let leadingList = "---\n- one\n- two\n---\n"
+    let leadingResult = MarkdownRenderer.render(leadingList)
+    #expect(!leadingResult.html.contains("<section class=\"front-matter\">"))
+}
+
+@Test func resolveSafeAssetRejectsEmptyOversizedSVGAndDirectory() throws {
+    let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let emptyPNG = tempDir.appendingPathComponent("empty.png")
+    try Data().write(to: emptyPNG)
+    #expect(LocalImageLoader.resolveSafeAsset(relativePath: "empty.png", in: tempDir) == nil)
+
+    let hugeSVG = tempDir.appendingPathComponent("huge.svg")
+    try Data(repeating: 0x20, count: LocalImageLoader.maxSVGBytes + 1).write(to: hugeSVG)
+    #expect(LocalImageLoader.resolveSafeAsset(relativePath: "huge.svg", in: tempDir) == nil)
+
+    let dirPNG = tempDir.appendingPathComponent("dir.png")
+    try FileManager.default.createDirectory(at: dirPNG, withIntermediateDirectories: true)
+    #expect(LocalImageLoader.resolveSafeAsset(relativePath: "dir.png", in: tempDir) == nil)
+}
+
+@Test func mermaidInitScriptPostsGenerationToken() {
+    #expect(MarkdownRenderer.mermaidInitScript().contains("postMessage('0')"))
+    #expect(MarkdownRenderer.mermaidInitScript(generation: 42).contains("postMessage('42')"))
+}
